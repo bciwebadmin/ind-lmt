@@ -82,7 +82,7 @@ import {
   TEMPERATURES, leadTemperature, SUBMITTAL_OPEN, SUBMITTAL_COMPLETE, submittalStatus, prospectKeywordList,
   prospectTags, hasAllTags, toggleKeyword, tagKey, TAG_SUGGESTIONS,
   getStage, stageForView, stageOfStatus, stageOfLead, statusOptionsFor, bulkStatusOptionsFor,
-  ensurePipelineStatuses, isLeadVisibleInStage, isUnassigned, completesViaSalesRequest, canCloseSalesRequest,
+  ensurePipelineStatuses, isLeadVisibleInStage, isUnassigned, mustProcessLead, dealModel, dateQuoted, latestNote, completesViaSalesRequest, canCloseSalesRequest,
   DEAL_FIELDS, LOST_FIELDS, SALES_REQUEST_FIELDS, SALES_REQUEST_SECTIONS, BACK_OFFICE_FIELDS,
   isFieldShown, pruneHiddenAnswers, validateSalesRequest,
   OPEN_REQUEST_STATUSES, REQUEST_FIELDS, REQUEST_DEPARTMENTS, validateRequest, isRequestFieldShown, pruneRequest,
@@ -2523,9 +2523,10 @@ export default function BobcatIndyCRM() {
     const matches = findDuplicates(payload, leads, config.duplicateDetection);
     if (matches.length === 0) {
       const lead = await addLead(payload, sourceLabel);
-      showToast('Lead added');
+      showToast(lead && lead.status === NEW_STATUS ? 'Lead added to New' : 'Lead added');
       if (lead) setView(stageViewOf(lead));
-      setSelectedLead(lead);
+      // A lead saved as New waits in New for its rep to open (and process) it.
+      setSelectedLead(lead && lead.status === NEW_STATUS ? null : lead);
       return;
     }
     setDuplicateCheck({ payload, matches, sourceLabel });
@@ -2566,7 +2567,7 @@ export default function BobcatIndyCRM() {
     showToast('Lead created as new (duplicate override)');
     setDuplicateCheck(null);
     if (lead) setView(stageViewOf(lead));
-    setSelectedLead(lead);
+    setSelectedLead(lead && lead.status === NEW_STATUS ? null : lead);
   };
 
   const openExistingLead = (id) => {
@@ -4019,10 +4020,10 @@ function ArchivedLeadsView({ leads, config, onSelect }) {
                 </tr>
               </thead>
               <tbody>
-                {paged.rows.map(lead => (
+                {paged.rows.map((lead, i) => (
                   <tr key={lead.id}
                       onClick={() => onSelect(lead)}
-                      className="border-t border-stone-100 hover:bg-stone-50 cursor-pointer">
+                      className={`border-t border-stone-200 ${zebraRow(i)} hover:bg-brand-50 cursor-pointer`}>
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-1.5">
                         <span className="font-semibold text-stone-900">{lead.customerName || <span className="text-stone-400 italic font-normal">No name</span>}</span>
@@ -4231,6 +4232,11 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
   // Temperature only matters while a lead is being worked: New and Working.
   // Prospect, Wanted and Completed have no temperature column, filter or chips.
   const showTemp = stage === STAGE_INCOMING || stage === STAGE_WORKING || stage === STAGE_PENDING;
+  // Working tab (Erin, Nov 30): Model, Date Quoted and Notes / Activity on the
+  // list itself. Reps don't need Source, Branch, Dept or Assigned there — it's
+  // their own list; admins keep them.
+  const showDealCols = stage === STAGE_WORKING;
+  const showRoutingCols = !(stage === STAGE_WORKING && !isAdmin);
   // Falls back to a plain write if a caller didn't pass the gate, so a missing
   // prop degrades to the old behaviour rather than throwing on first click.
   const changeStatus = onStatusChange || ((id, status) => onUpdate(id, { status }));
@@ -4390,7 +4396,10 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
   const scored = useMemo(() => visibleLeads.map(l => ({
     ...l,
     _temp: leadTemperature(l),
-    _staleness: getStaleness(l, config.staleness)
+    _staleness: getStaleness(l, config.staleness),
+    _model: dealModel(l),
+    _dateQuoted: dateQuoted(l),
+    _lastNoteAt: (latestNote(l) || {}).timestamp || ''
   })), [visibleLeads, config.staleness]);
 
   // For the "Assigned" filter dropdown: only show users who actually have leads
@@ -4741,11 +4750,15 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
               </select>
             </div>
 
-            {paged.map(lead => (
+            {paged.map((lead, i) => (
               <MobileLeadCard
                 key={lead.id}
                 lead={lead}
                 config={config}
+                shaded={i % 2 === 1}
+                showDealCols={showDealCols}
+                showRoutingCols={showRoutingCols}
+                authorId={createdByUserId || myUserId}
                 readOnly={rowReadOnly(lead)}
                 watchOnly={!readOnly && rowReadOnly(lead)}
                 showTemp={showTemp}
@@ -4774,17 +4787,21 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
                     <SortHeader label="Customer"  field="customerName"  sortBy={sortBy} onClick={toggleSort} />
                     {showTemp && <SortHeader label="Temp" field="temperature" sortBy={sortBy} onClick={toggleSort} />}
                     <SortHeader label="Contact"   field="contactEmail"  sortBy={sortBy} onClick={toggleSort} />
-                    <SortHeader label="Source"    field="leadSource"    sortBy={sortBy} onClick={toggleSort} />
-                    <SortHeader label="Branch"    field="branch"        sortBy={sortBy} onClick={toggleSort} />
-                    <SortHeader label="Dept"      field="department"    sortBy={sortBy} onClick={toggleSort} />
+                    {showDealCols && <SortHeader label="Model"       field="_model"       sortBy={sortBy} onClick={toggleSort} />}
+                    {showDealCols && <SortHeader label="Date Quoted" field="_dateQuoted"  sortBy={sortBy} onClick={toggleSort} />}
+                    {showDealCols && <SortHeader label="Notes / Activity" field="_lastNoteAt" sortBy={sortBy} onClick={toggleSort} />}
+                    {showRoutingCols && <SortHeader label="Source"    field="leadSource"    sortBy={sortBy} onClick={toggleSort} />}
+                    {showRoutingCols && <SortHeader label="Branch"    field="branch"        sortBy={sortBy} onClick={toggleSort} />}
+                    {showRoutingCols && <SortHeader label="Dept"      field="department"    sortBy={sortBy} onClick={toggleSort} />}
                     <SortHeader label="Submitted" field="dateSubmitted" sortBy={sortBy} onClick={toggleSort} />
-                    <SortHeader label="Assigned"  field="assignedTo"    sortBy={sortBy} onClick={toggleSort} />
+                    {showRoutingCols && <SortHeader label="Assigned"  field="assignedTo"    sortBy={sortBy} onClick={toggleSort} />}
                     <SortHeader label="Status"    field="status"        sortBy={sortBy} onClick={toggleSort} />
                   </tr>
                 </thead>
                 <tbody>
-                  {paged.map(lead => (
-                    <tr key={lead.id} className="border-b border-stone-100 hover:bg-stone-50 transition-colors group">
+                  {/* Every other lead shaded (Erin, Nov 30) — easier to follow a row across. */}
+                  {paged.map((lead, i) => (
+                    <tr key={lead.id} className={`border-b border-stone-200 ${zebraRow(i)} hover:bg-brand-50 transition-colors group`}>
                       {!readOnly && (
                         <td className="px-3 py-3" onClick={e => e.stopPropagation()}>
                           {!rowReadOnly(lead) && (
@@ -4840,12 +4857,31 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
                         {lead.contactEmail && <div className="text-stone-700 truncate max-w-[200px]">{lead.contactEmail}</div>}
                         {lead.phone && <div className="text-xs text-stone-500 font-mono mt-0.5">{lead.phone}</div>}
                       </td>
-                      <td className="px-3 py-3 cursor-pointer" onClick={() => onSelect(lead)}>
-                        <span className="text-xs px-2 py-1 rounded bg-stone-100 text-stone-700 font-medium">{formatLeadSource(lead)}</span>
-                      </td>
-                      <td className="px-3 py-3 cursor-pointer text-stone-700" onClick={() => onSelect(lead)}>{lead.branch || '—'}</td>
-                      <td className="px-3 py-3 cursor-pointer text-stone-700 text-xs" onClick={() => onSelect(lead)}>{lead.department || '—'}</td>
+                      {showDealCols && (
+                        <td className="px-3 py-3 cursor-pointer text-stone-800" onClick={() => onSelect(lead)}>
+                          {lead._model || <span className="text-stone-400">—</span>}
+                        </td>
+                      )}
+                      {showDealCols && (
+                        <td className="px-3 py-3 cursor-pointer text-stone-700 font-mono text-xs whitespace-nowrap" onClick={() => onSelect(lead)}>
+                          {lead._dateQuoted ? fmtQuoteDate(lead._dateQuoted) : <span className="text-stone-400">—</span>}
+                        </td>
+                      )}
+                      {showDealCols && (
+                        <td className="px-3 py-3 align-top" onClick={e => e.stopPropagation()}>
+                          <LeadNotesCell lead={lead} authorId={createdByUserId || myUserId} users={config.users}
+                            readOnly={rowReadOnly(lead)} onUpdate={onUpdate}/>
+                        </td>
+                      )}
+                      {showRoutingCols && (
+                        <td className="px-3 py-3 cursor-pointer" onClick={() => onSelect(lead)}>
+                          <span className="text-xs px-2 py-1 rounded bg-stone-100 text-stone-700 font-medium">{formatLeadSource(lead)}</span>
+                        </td>
+                      )}
+                      {showRoutingCols && <td className="px-3 py-3 cursor-pointer text-stone-700" onClick={() => onSelect(lead)}>{lead.branch || '—'}</td>}
+                      {showRoutingCols && <td className="px-3 py-3 cursor-pointer text-stone-700 text-xs" onClick={() => onSelect(lead)}>{lead.department || '—'}</td>}
                       <td className="px-3 py-3 cursor-pointer text-stone-700 font-mono text-xs" onClick={() => onSelect(lead)}>{fmtDate(lead.dateSubmitted)}</td>
+                      {showRoutingCols && (
                       <td className="px-3 py-3 cursor-pointer" onClick={() => onSelect(lead)}>
                         <InlineAssignSelect
                           readOnly={rowReadOnly(lead)}
@@ -4857,6 +4893,7 @@ function LeadsView({ leads, config, onSelect, onUpdate, onDelete, onStatusChange
                           })}
                         />
                       </td>
+                      )}
                       <td className="px-3 py-3 cursor-pointer" onClick={() => onSelect(lead)}>
                         <InlineStatusSelect
                           readOnly={rowReadOnly(lead)}
@@ -5052,14 +5089,14 @@ function usePaged(list, { resetKey = '', focusId = null, idOf = (r) => r.id } = 
 }
 
 /* ===================== MOBILE LEAD CARD ===================== */
-function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, onUpdate, onStatusChange, readOnly, watchOnly = false, isAdmin = false, showTemp = true }) {
+function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, onUpdate, onStatusChange, readOnly, watchOnly = false, isAdmin = false, showTemp = true, shaded = false, showDealCols = false, showRoutingCols = true, authorId = null }) {
   return (
     <div
       onClick={onSelect}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect())}
-      className="bg-white border border-stone-200 rounded-lg p-3 active:bg-stone-50 cursor-pointer"
+      className={`${shaded ? 'bg-stone-100' : 'bg-white'} border border-stone-200 rounded-lg p-3 active:bg-brand-50 cursor-pointer`}
     >
       {/* Header row: checkbox, name+meta, heat badge */}
       <div className="flex items-start gap-2.5">
@@ -5105,8 +5142,16 @@ function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, on
             <div className="text-xs text-stone-500 truncate">{lead.companyName}</div>
           )}
           <div className="text-[11px] text-stone-500 mt-0.5 font-mono">
-            {[lead.zip && `ZIP ${lead.zip}`, lead.branch, lead.department, fmtDate(lead.dateSubmitted)].filter(Boolean).join(' · ')}
+            {(showRoutingCols
+              ? [lead.zip && `ZIP ${lead.zip}`, lead.branch, lead.department, fmtDate(lead.dateSubmitted)]
+              : [lead.zip && `ZIP ${lead.zip}`, fmtDate(lead.dateSubmitted)]).filter(Boolean).join(' · ')}
           </div>
+          {showDealCols && (
+            <div className="text-xs text-stone-700 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+              <span><span className="text-stone-500">Model:</span> {dealModel(lead) || '—'}</span>
+              <span><span className="text-stone-500">Quoted:</span> {dateQuoted(lead) ? fmtQuoteDate(dateQuoted(lead)) : '—'}</span>
+            </div>
+          )}
           {lead.comment && (
             <div className="text-xs text-stone-600 mt-1.5 line-clamp-4 leading-snug">
               {lead.comment}
@@ -5142,13 +5187,21 @@ function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, on
       {/* Footer: source (small chip on its own row) + assign & status
           stacked full-width for easy tapping on mobile. Previously all three
           shared a single row, which truncated the assign dropdown badly. */}
+      {showDealCols && (
+        <div className="mt-3 pl-7" onClick={(e) => e.stopPropagation()}>
+          <LeadNotesCell lead={lead} authorId={authorId} users={config.users} readOnly={readOnly} onUpdate={onUpdate}/>
+        </div>
+      )}
       <div className="mt-3 pt-3 border-t border-stone-100 pl-7 space-y-2">
+        {showRoutingCols && (
         <div>
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-600 font-medium whitespace-nowrap">
             {formatLeadSource(lead)}
           </span>
         </div>
+        )}
         <div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1.5">
+          {showRoutingCols && (
           <InlineAssignSelect
             fullWidth
             readOnly={readOnly}
@@ -5159,6 +5212,7 @@ function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, on
               dateAssigned: userId === 'u_1' ? null : new Date().toISOString()
             })}
           />
+          )}
           <InlineStatusSelect
             fullWidth
             readOnly={readOnly}
@@ -5173,6 +5227,74 @@ function MobileLeadCard({ lead, config, isSelected, onSelect, onToggleSelect, on
       <div className="pl-7 mt-1">
         <AgeIndicator staleness={lead._staleness} />
       </div>
+    </div>
+  );
+}
+
+// Zebra shading for lead lists (Erin, Nov 30).
+const zebraRow = (i) => (i % 2 === 1 ? 'bg-stone-100' : 'bg-white');
+
+// deal.dateQuoted is a plain YYYY-MM-DD from a date input — format it without
+// a timezone shift (new Date('2026-11-30') is the 29th in Indianapolis).
+function fmtQuoteDate(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+  if (!m) return String(ymd || '');
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// Notes / Activity on the Working list (Erin, Nov 30): the newest note, how
+// many there are, and "+ Note" to add one without opening the lead. Saves to
+// lead.internalComments, the same list the lead's Activity card uses.
+function LeadNotesCell({ lead, authorId, users = [], readOnly = false, onUpdate }) {
+  const last = latestNote(lead);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const who = last && last.author ? ((users.find(u => u.id === last.author) || {}).name || '') : '';
+  const save = async () => {
+    const v = text.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    try {
+      const ok = await onUpdate(lead.id, { internalComments: [...(lead.internalComments || []), {
+        id: uid('c'), text: v, timestamp: new Date().toISOString(), author: authorId || null
+      }] });
+      if (ok !== false) { setText(''); setOpen(false); }
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="min-w-[200px] max-w-[340px]">
+      {last ? (
+        <>
+          <div className="text-xs text-stone-800 line-clamp-2 leading-snug whitespace-pre-wrap" title={last.text}>{last.text}</div>
+          <div className="text-[11px] text-stone-500 mt-0.5">
+            {[who, last.timestamp && fmtDate(last.timestamp), last.count > 1 && `${last.count} notes`].filter(Boolean).join(' · ')}
+          </div>
+        </>
+      ) : (
+        <div className="text-xs text-stone-400 italic">No notes yet</div>
+      )}
+      {!readOnly && !open && (
+        <button type="button" onClick={() => setOpen(true)}
+          className="mt-1 text-[11px] font-semibold text-brand-700 hover:text-brand-800 inline-flex items-center gap-0.5">
+          <Plus size={11}/> Note
+        </button>
+      )}
+      {!readOnly && open && (
+        <div className="mt-1.5">
+          <textarea value={text} onChange={e => setText(e.target.value)} rows={2} autoFocus
+            aria-label="Add a note"
+            onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save(); if (e.key === 'Escape') setOpen(false); }}
+            placeholder="Add a note…"
+            className="w-full px-2 py-1.5 border border-stone-300 rounded text-xs bg-white resize-none focus:outline-none focus:border-brand-500"/>
+          <div className="flex gap-1.5 mt-1">
+            <button type="button" onClick={save} disabled={busy || !text.trim()}
+              className="px-2.5 py-1 text-[11px] font-semibold rounded bg-stone-900 text-white disabled:bg-stone-300">Save note</button>
+            <button type="button" onClick={() => { setOpen(false); setText(''); }}
+              className="px-2.5 py-1 text-[11px] font-semibold rounded text-stone-600 hover:bg-stone-200">Cancel</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -5551,11 +5673,11 @@ function AddLeadView({ config, onAdd, currentUser, preset = null }) {
     customerName: '', companyName: '', contactEmail: '', phone: '', comment: '',
     branch: '', zip: '', formTitle: preset ? `Manual ${preset}` : 'Manual Entry',
     department: defaultDept,
-    leadSource: MANUAL_SOURCE, status: preset || 'New',
-    assignedTo: preset && currentUser && currentUser.id ? currentUser.id : 'u_1',
+    leadSource: MANUAL_SOURCE, status: preset || NEW_STATUS,
+    // A rep keying in their own lead gets it; an admin (front desk, manager)
+    // starts Unassigned and picks the rep. Either way it can stay in New.
+    assignedTo: currentUser && currentUser.id && (preset || currentUser.role !== 'admin') ? currentUser.id : 'u_1',
     temperature: '', prospectKeywords: '',
-    // Only used when status is Working — how many weeks the lead stays active.
-    workingWeeks: null,
     dateSubmitted: toLocalDateTimeInputValue(),
     // Defaults to whoever is signed in, but stays editable — somebody often keys
     // in a lead that a colleague took over the phone.
@@ -5588,12 +5710,6 @@ function AddLeadView({ config, onAdd, currentUser, preset = null }) {
       // Only meaningful for manual entry. Anything arriving from a form or an
       // import has no submitter, so don't leave a stale name on the record.
       submittedBy: form.leadSource === MANUAL_SOURCE ? (form.submittedBy || '').trim() : '',
-      // Computed here rather than at render so a form left open overnight still
-      // saves a deadline counted from when it was actually submitted.
-      workingUntil: form.status === WORKING_STATUS && form.workingWeeks
-        ? workingDeadlineFrom(form.workingWeeks)
-        : null,
-      workingWeeks: form.status === WORKING_STATUS ? form.workingWeeks : null,
       prospectKeywords: PROSPECT_GROUP_STATUSES.includes(form.status) ? (form.prospectKeywords || '').trim() : ''
     };
     onAdd(payload);
@@ -5607,9 +5723,6 @@ function AddLeadView({ config, onAdd, currentUser, preset = null }) {
         const suggestion = nearestBranchForZip(value, config.branches);
         if (suggestion) next.branch = suggestion.branch;
       }
-      // Moving off Working drops the length, so a leftover choice can't ride
-      // along on a lead that isn't Working.
-      if (field === 'status' && value !== WORKING_STATUS) next.workingWeeks = null;
       return next;
     });
     if (errors[field]) setErrors(e => ({ ...e, [field]: undefined }));
@@ -5708,13 +5821,24 @@ function AddLeadView({ config, onAdd, currentUser, preset = null }) {
             />
           </Field>
           <Field label="Status" error={errors.status}>
-            {/* Anything but Completed (that needs a Sales Submittal) and Junk. */}
-            <select value={form.status} onChange={e => update('status', e.target.value)}
+            {/* New first and the default (Erin, Nov 30): most leads are walk-ins
+                and call-ins that someone assigns and leaves in New; the rep
+                processes it the first time they open it. Anything else but
+                Completed (that needs a Sales Submittal) and Junk. */}
+            <select value={form.status} onChange={e => update('status', e.target.value)} aria-label="Status"
               className="w-full px-3 py-2 border border-stone-200 rounded-md focus:outline-none focus:border-brand-500 text-sm bg-white">
-              {config.statuses
-                .filter(s => s !== WON_STATUS && s !== JUNK_STATUS)
-                .map(s => <option key={s} value={s}>{s}</option>)}
+              {[NEW_STATUS, ...config.statuses.filter(s => s !== NEW_STATUS && s !== WON_STATUS && s !== JUNK_STATUS)]
+                .map(s => <option key={s} value={s}>{s === NEW_STATUS ? 'New — the rep sorts it when they open it' : s}</option>)}
             </select>
+            {form.status === NEW_STATUS && (
+              <div className="text-[11px] text-stone-500 mt-1">
+                {isUnassigned(form)
+                  ? 'Stays in New, unassigned, until someone picks a rep.'
+                  : form.assignedTo === currentUser?.id
+                    ? 'Stays in your New list. You’ll pick Hot / Warm / Cold, Prospect or Wanted the first time you open it.'
+                    : `Stays in New for ${(config.users.find(u => u.id === form.assignedTo) || {}).name || 'that rep'}. They pick Hot / Warm / Cold, Prospect or Wanted the first time they open it.`}
+              </div>
+            )}
           </Field>
           <Field label="Temperature">
             <TemperaturePicker value={form.temperature} onChange={t => update('temperature', t)}/>
@@ -10710,7 +10834,8 @@ function LeadDetailPanel({ lead, config, currentUser, onClose, onUpdate, onDelet
   // Full width (Erin, Nov 24). Text sizes: the app-wide scale in FontStyles.
   return (
     <div>
-      {lead.status === NEW_STATUS && (
+      {/* Only the rep it's for (Erin, Nov 30) — see mustProcessLead. */}
+      {mustProcessLead(lead, currentUser) && (
         <ProcessLeadModal lead={lead} config={config} currentUser={currentUser} onUpdate={onUpdate}
           onJunk={() => { if (window.confirm('Mark this lead as junk? It moves to the Junk tab. You can restore it later.')) onMarkJunk(lead.id); }}
           onClose={onClose}/>

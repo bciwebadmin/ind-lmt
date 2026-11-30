@@ -167,11 +167,32 @@ CRM: enter leads, follow up to the end, then mine completed customers.
   in access.js): no menu, + New, lead tab, Follow Ups item, Dashboard tile, and
   no automatic finance deal from financed submittals. Records are kept; flip
   the flag to bring it back.
-- **Process every New lead.** Opening one shows `ProcessLeadModal`: Hot / Warm /
-  Cold (→ Working with that temperature; asks for a rep if unassigned),
-  Prospect (→ Prospect, with tags), Wanted (→ Wanted, no follow-ups), plus a
-  small Junk link. "Back to the list" leaves it in New. `updateLead` stamps
-  `processedAt` (first move out of New) and `temperatureSetAt`.
+- **Process every New lead — on the rep's first open.** `ProcessLeadModal`:
+  Hot / Warm / Cold (→ Working with that temperature; asks for a rep if
+  unassigned), Prospect (→ Prospect, with tags), Wanted (→ Wanted, no
+  follow-ups), plus a small Junk link. "Back to the list" leaves it in New.
+  `updateLead` stamps `processedAt` (first move out of New) and
+  `temperatureSetAt`. **Who gets it** (`mustProcessLead(lead, user)` in
+  pipeline.js, Erin Nov 30): the lead is New and assigned to the person
+  opening it, or unassigned and opened by a rep. Admins assigning a lead
+  (unassigned, or someone else's) are not forced, so the front desk can add a
+  walk-in, put a rep on it and leave it in New.
+- **Add Lead defaults to New** (listed first, "New — the rep sorts it when
+  they open it", with a hint naming who it waits for). Reps default to
+  themselves as the assignee, admins to Unassigned. A lead saved as New goes
+  to the New list and is not opened (`submitNewLead` / duplicate override), so
+  a self-entered one is processed when the rep opens it later. Add Lead no
+  longer saves `workingUntil` / `workingWeeks`.
+- **Working tab columns** (Erin Nov 30): Model (`dealModel`: deal.model →
+  salesRequest.model → deal.machines), Date Quoted (`dateQuoted`:
+  deal.dateQuoted, shown with `fmtQuoteDate` — no timezone shift) and Notes /
+  Activity (`LeadNotesCell`: newest non-system note from `internalComments`,
+  author · date · count, and "+ Note" to add one without opening the lead).
+  Sort keys `_model`, `_dateQuoted`, `_lastNoteAt`. For reps (not admins) the
+  Working table drops Source, Branch, Dept and Assigned (`showRoutingCols`);
+  phone cards follow the same rules.
+- **Zebra rows** (`zebraRow(i)`): every other lead is shaded in the lead
+  tables, the archived list and the phone cards.
 - **Working and Pending Deals need an owner** (`OWNED_STAGES`).
 - **The Working deadline is retired** (no 1–4 week prompt; `getWorkingDeadline`
   returns null, so Working uses the normal staleness clock). The Hot / Warm /

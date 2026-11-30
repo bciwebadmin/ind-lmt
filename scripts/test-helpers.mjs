@@ -1342,13 +1342,42 @@ check('fonts: app-wide scale, bracket selectors escaped for the template string'
   check('follow ups: admins see unassigned new leads to process', adm.some(i => i.id === 'process:u'));
   check('follow ups: temperature groups', mine.find(i => i.id === 'cadence:h').temp === 'Hot' && mine.find(i => i.id === 'cadence:p').temp === 'Prospect' && T.TEMP_GROUPS.map(g => g.id).join() === 'Hot,Warm,Cold,Prospect,Other');
   check('app: + New is only New Lead / Sales Submittal / Sales Request', /const NEW_MENU = \[\s*\{ kind: 'lead',[^\]]*kind: 'submittal',[^\]]*kind: 'requests',[^\]]*\];/.test(app) && !/const NEW_MENU = \[[^\]]*kind: 'finance'/.test(app) && !/const NEW_MENU = \[[^\]]*kind: 'tradeIns'/.test(app));
-  check('app: finance off, To Do is Follow Ups, process modal on New leads', /const FINANCE_ENABLED = false;/.test(app) && /label: 'Follow Ups'/.test(app) && /lead\.status === NEW_STATUS && \(\s*<ProcessLeadModal/.test(app));
+  check('app: finance off, To Do is Follow Ups, process modal on New leads', /const FINANCE_ENABLED = false;/.test(app) && /label: 'Follow Ups'/.test(app) && /mustProcessLead\(lead, currentUser\) && \(\s*<ProcessLeadModal/.test(app));
   const fn = readFileSync(join(root, 'functions/index.js'), 'utf8');
   check('emails: daily reminder emails off unless switched on', /if \(notif\.dailyReminderEmails !== true\)/.test(fn));
 }
 
 check('menu: Dashboard section, Lead Management expands to the five tabs, Reports under Admin', /\{ ws: 'leads', title: 'Dashboard', items: \[\s*\{ id: 'lead-management', label: 'Lead Management'/.test(app)
   && /\{ ws: '\*', title: 'Admin', items: \[[^\]]*id: 'reports'/.test(app) && !/\{ id: HOME_VIEW, label: 'Dashboard'/.test(app));
+
+/* ---------- Working columns, zebra, Add Lead → New, first-open processing (Erin, Nov 30) ---------- */
+{
+  const P = await import('../src/lib/pipeline.js');
+  const rep = { id: 'r1', role: 'user' }, adm = { id: 'a1', role: 'admin' };
+  const n = (x) => ({ status: 'New', assignedTo: 'u_1', ...x });
+  check('process: a rep opening their own New lead must process it', P.mustProcessLead(n({ assignedTo: 'r1' }), rep) === true);
+  check('process: a rep opening an unassigned New lead must process it', P.mustProcessLead(n({}), rep) === true);
+  check('process: an admin assigning (unassigned or someone else\'s) is not forced', P.mustProcessLead(n({}), adm) === false && P.mustProcessLead(n({ assignedTo: 'r1' }), adm) === false);
+  check('process: an admin opening a New lead assigned to them is', P.mustProcessLead(n({ assignedTo: 'a1' }), adm) === true);
+  check('process: not for someone else\'s lead, or once it has left New', P.mustProcessLead(n({ assignedTo: 'r2' }), rep) === false && P.mustProcessLead(n({ assignedTo: 'r1', status: 'Working' }), rep) === false && P.mustProcessLead(n({}), null) === false);
+  check('working: model from the deal, then the sales request, then machines', P.dealModel({ deal: { model: ' T76 ' } }) === 'T76' && P.dealModel({ deal: {}, salesRequest: { model: 'E35' } }) === 'E35' && P.dealModel({ deal: { machines: ['Skid Steer', 'Excavator'] } }) === 'Skid Steer, Excavator' && P.dealModel({}) === '');
+  check('working: date quoted', P.dateQuoted({ deal: { dateQuoted: '2026-11-30' } }) === '2026-11-30' && P.dateQuoted({}) === '');
+  const ln = P.latestNote({ internalComments: [
+    { id: 1, text: 'first', timestamp: '2026-11-01T10:00:00Z', author: 'r1' },
+    { id: 2, text: 'system', timestamp: '2026-11-29T10:00:00Z', isSystem: true },
+    { id: 3, text: '  called, wants a quote ', timestamp: '2026-11-20T10:00:00Z', author: 'r1' },
+    { id: 4, text: '   ', timestamp: '2026-11-25T10:00:00Z' }
+  ] });
+  check('working: latest note skips system and blank notes', ln && ln.text === 'called, wants a quote' && ln.count === 2 && ln.author === 'r1', JSON.stringify(ln));
+  check('working: no notes → null', P.latestNote({}) === null);
+  check('app: Working shows Model, Date Quoted, Notes / Activity; reps lose Source, Branch, Dept, Assigned', /const showDealCols = stage === STAGE_WORKING;/.test(app)
+    && /const showRoutingCols = !\(stage === STAGE_WORKING && !isAdmin\);/.test(app)
+    && /showDealCols && <SortHeader label="Model"/.test(app) && /showDealCols && <SortHeader label="Notes \/ Activity"/.test(app)
+    && /showRoutingCols && <SortHeader label="Source"/.test(app) && /showRoutingCols && <SortHeader label="Assigned"/.test(app));
+  check('app: lead rows are zebra-shaded', /\$\{zebraRow\(i\)\} hover:bg-brand-50/.test(app) && /shaded=\{i % 2 === 1\}/.test(app));
+  check('app: Add Lead defaults to New, lists it first, and saves no Working length', /status: preset \|\| NEW_STATUS,/.test(app) && /\[NEW_STATUS, \.\.\.config\.statuses\.filter/.test(app) && !/workingWeeks: form\.status/.test(app));
+  check('app: a lead saved as New is not opened (its rep processes it on first open)', (app.match(/setSelectedLead\(lead && lead\.status === NEW_STATUS \? null : lead\)/g) || []).length === 2);
+}
 
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);

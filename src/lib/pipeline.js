@@ -279,6 +279,48 @@ export function isUnassigned(lead) {
   return !lead || !lead.assignedTo || lead.assignedTo === 'u_1';
 }
 
+/* ===================== FIRST OPEN (Erin, Nov 30) ===================== */
+// A New lead is processed (Hot / Warm / Cold / Prospect / Wanted) the first
+// time its rep opens it — even one they keyed in themselves. Whoever assigns
+// it (front desk, a manager) is not made to: they can add a lead, put a rep on
+// it and leave it in New. So the process prompt shows when the lead is New and
+//   - it is assigned to the person opening it, or
+//   - nobody owns it yet and the person opening it is a rep (not an admin).
+export function mustProcessLead(lead, user) {
+  if (!lead || !user || !user.id || lead.status !== NEW_STATUS) return false;
+  if (isUnassigned(lead)) return user.role !== 'admin';
+  return lead.assignedTo === user.id;
+}
+
+/* ===================== WORKING COLUMNS (Erin, Nov 30) ===================== */
+// Model and Date Quoted come from the deal section of the lead; the sales
+// request's model is the fallback once a deal is written up.
+export function dealModel(lead) {
+  const d = (lead && lead.deal) || {};
+  const sr = (lead && lead.salesRequest) || {};
+  const m = String(d.model || sr.model || '').trim();
+  if (m) return m;
+  return Array.isArray(d.machines) ? d.machines.filter(Boolean).join(', ') : '';
+}
+export function dateQuoted(lead) {
+  return String((lead && lead.deal && lead.deal.dateQuoted) || '');
+}
+// The rep's own notes (system notes left by the app are not counted), newest
+// first. Backs the Notes / Activity column.
+export function leadNotes(lead) {
+  return ((lead && lead.internalComments) || [])
+    .filter(c => c && !c.isSystem && String(c.text || '').trim())
+    .slice()
+    .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+}
+// → { text, timestamp, author, count } for the newest note, or null.
+export function latestNote(lead) {
+  const notes = leadNotes(lead);
+  if (!notes.length) return null;
+  const n = notes[0];
+  return { text: String(n.text).trim(), timestamp: n.timestamp || '', author: n.author || null, count: notes.length };
+}
+
 /* ===================== TEMPERATURE ===================== */
 // Set by the rep by hand (Hot / Warm / Cold) and filterable like a status.
 // Replaced the computed heat score in Oct 2026. Stored as `lead.temperature`;
