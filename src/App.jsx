@@ -30,7 +30,7 @@ import {
   subscribeToHealth, subscribeToIncidents, setIncidentMuted,
   subscribeToTelematicsCodes, saveTelematicsCode, seedTelematicsCodes,
   subscribeToTelematicsCases, addTelematicsCase, updateTelematicsCase,
-  subscribeToTelematicsConfig, saveTelematicsConfig, subscribeToTelematicsWipStatus
+  subscribeToTelematicsConfig, saveTelematicsConfig, subscribeToTelematicsWipStatus, getTelematicsWipLatest
 } from './lib/firestoreData';
 import {
   hasLeadAccess, hasTelematicsAccess, canOpenView, defaultViewFor, accessLabel, ACCESS_PRESETS,
@@ -48,7 +48,7 @@ import {
   WIN_TIERS, winTier, CLOSE_REASONS, DESTINATION_KINDS, MAX_DESTINATION_RECIPIENTS,
   resolveRecipients, destinationsForTier, suggestedDestination, destinationProblems, isEmail,
   assetUrl, mapsUrl, startWorkingChange, winChange, loseChange, closeChange,
-  confirmWorkOrderChange, reopenChange, noteEntry, buildManualCase,
+  confirmWorkOrderChange, reopenChange, noteEntry, buildManualCase, servicedCleanupMatches, servicedCloseChange,
   FOLLOW_UP_DEFAULTS, followUpSettings, followUpState, followUpLabel
 } from './lib/telematics';
 import { TELEMATICS_SEED_CODES, TELEMATICS_SEED_SOURCE, TELEMATICS_SEED_DESTINATIONS } from './lib/telematicsSeed';
@@ -1833,6 +1833,18 @@ export default function BobcatIndyCRM() {
       return false;
     }
   };
+  // One-time cleanup (Settings → LMT inbox): close New / Working cases whose
+  // machine is on the service report. One write per case; returns how many saved.
+  const closeServicedCases = async (picks) => {
+    let done = 0;
+    for (const { c, order } of picks) {
+      const ch = servicedCloseChange(order, currentUser.id);
+      try { await updateTelematicsCase(c.id, ch.patch, { event: ch.event }); done++; }
+      catch (e) { console.error('[telematics] serviced cleanup failed for', c.id, e); }
+    }
+    showToast(done === picks.length ? `Closed ${done} case${done === 1 ? '' : 's'} as already serviced` : `Closed ${done} of ${picks.length} — some didn't save`, done === picks.length ? 'success' : 'error');
+    return done;
+  };
   const addCase = async (doc) => {
     try {
       const id = await addTelematicsCase(doc);
@@ -2966,7 +2978,7 @@ export default function BobcatIndyCRM() {
             {view === TELEMATICS_SETTINGS_VIEW && telematicsAccess && (
               <TelematicsSettingsView
                 settings={telematicsSettings} error={telematicsSettingsError} isAdmin={currentUser.role === 'admin'}
-                wipStatus={telematicsWipStatus}
+                wipStatus={telematicsWipStatus} cases={telematicsCases || []} onCloseServiced={closeServicedCases}
                 branches={config.branches || []} onSave={saveTelematicsSettings}
               />
             )}
@@ -7291,7 +7303,7 @@ const fromDraft = (list) => list.map(d => ({
   cc: d.people.filter(p => p.role === 'cc' && (p.email || p.name)).map(p => ({ name: (p.name || '').trim(), email: (p.email || '').trim() }))
 }));
 
-function TelematicsSettingsView({ settings, error, isAdmin, branches = [], onSave, wipStatus = null }) {
+function TelematicsSettingsView({ settings, error, isAdmin, branches = [], onSave, wipStatus = null, cases = [], onCloseServiced = null }) {
   const saved = settings && Array.isArray(settings.destinations) ? settings.destinations : [];
   const [draft, setDraft] = useState(() => toDraft(saved));
   const [dirty, setDirty] = useState(false);
@@ -7327,6 +7339,7 @@ function TelematicsSettingsView({ settings, error, isAdmin, branches = [], onSav
   const extras = (
     <>
       <WipReportCard settings={settings} wipStatus={wipStatus} onSave={onSave}/>
+      {isAdmin && onCloseServiced && <ServicedCleanupCard cases={cases} wipStatus={wipStatus} onClose={onCloseServiced}/>}
       <RepeatCodesCard settings={settings} onSave={onSave}/>
       <FollowUpSettingsCard settings={settings} onSave={onSave}/>
     </>
@@ -7485,6 +7498,95 @@ function WipReportCard({ settings, wipStatus, onSave }) {
         </div>
         <button onClick={save} disabled={busy || !dirty || bad}
           className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-semibold rounded-md">{busy ? 'Saving…' : 'Save'}</button>
+      </div>
+    </section>
+  );
+}
+
+// Settings → Clear cases already serviced (Erin, Dec 2). The service report
+// lists completed orders; during testing, cases piled up in New. This finds
+// New / Working cases whose serial is on the last report (any date), shows
+// them, and closes the ticked ones as "Already serviced" (Archive). Admins
+// only. The daily match itself is unchanged.
+function ServicedCleanupCard({ cases = [], wipStatus, onClose }) {
+  const [rows, setRows] = useState(null);      // null = not looked yet
+  const [picked, setPicked] = useState(() => new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const good = wipStatus && wipStatus.lastGood;
+  const find = async () => {
+    setBusy(true); setErr('');
+    try {
+      const latest = await getTelematicsWipLatest();
+      const found = servicedCleanupMatches(cases, (latest && latest.workOrders) || []);
+      setRows(found); setPicked(new Set(found.map(x => x.c.id)));
+      if (!latest) setErr('No service report has been read yet.');
+    } catch (e) {
+      console.error('[telematics] could not read the last service report', e);
+      setErr('Couldn’t read the last service report.');
+    } finally { setBusy(false); }
+  };
+  const toggle = (id) => setPicked(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const chosen = (rows || []).filter(x => picked.has(x.c.id));
+  const run = async () => {
+    if (!chosen.length) return;
+    if (!window.confirm(`Close ${chosen.length} case${chosen.length === 1 ? '' : 's'} as “Already serviced”? They move to the Archive and can be reopened from there.`)) return;
+    setBusy(true);
+    try { await onClose(chosen); setRows(null); setPicked(new Set()); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="bg-white border border-stone-200 rounded-lg p-4 space-y-3">
+      <div>
+        <h3 className="text-base font-bold text-stone-900">Clear cases already serviced</h3>
+        <div className="text-xs text-stone-600 mt-0.5 leading-relaxed">
+          Finds Fault Codes and Service Due cases in <b>New</b> or <b>Working</b> whose serial number is on the last service report
+          {good ? <> ({fmtWhen(good.receivedAt)}, {good.workOrderCount} orders)</> : ''} — any date — so you can close them as
+          “Already serviced”. Nothing changes until you confirm. Closed cases go to the Archive and can be reopened.
+        </div>
+      </div>
+      {err && <div className="text-xs text-rose-700">{err}</div>}
+      {rows && rows.length === 0 && !err && <div className="text-sm text-stone-600">No New or Working case is on the last report.</div>}
+      {rows && rows.length > 0 && (
+        <div className="border border-stone-200 rounded-md overflow-x-auto max-h-96 overflow-y-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-stone-50 text-[10px] uppercase tracking-widest text-stone-500 sticky top-0">
+              <tr>
+                <th className="px-2 py-2 w-8"><input type="checkbox" aria-label="Select all" checked={chosen.length === rows.length}
+                  onChange={() => setPicked(chosen.length === rows.length ? new Set() : new Set(rows.map(x => x.c.id)))} className="accent-brand-500"/></th>
+                <th className="px-2 py-2 text-left">Customer</th><th className="px-2 py-2 text-left">Serial</th>
+                <th className="px-2 py-2 text-left">Board</th><th className="px-2 py-2 text-left">Status</th>
+                <th className="px-2 py-2 text-left">Came in</th><th className="px-2 py-2 text-left">Service order</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ c, order }, i) => (
+                <tr key={c.id} className={`border-t border-stone-100 ${i % 2 ? 'bg-stone-50' : 'bg-white'}`}>
+                  <td className="px-2 py-1.5"><input type="checkbox" aria-label={`Close ${(c.customer && c.customer.name) || c.serial}`}
+                    checked={picked.has(c.id)} onChange={() => toggle(c.id)} className="accent-brand-500"/></td>
+                  <td className="px-2 py-1.5">{(c.customer && c.customer.name) || <span className="text-stone-400">—</span>}</td>
+                  <td className="px-2 py-1.5 font-mono text-xs">{c.serial}</td>
+                  <td className="px-2 py-1.5 text-xs">{caseKind(c) === 'service' ? 'Service Due' : 'Fault Codes'}</td>
+                  <td className="px-2 py-1.5 text-xs">{caseStatusLabel(c.status)}</td>
+                  <td className="px-2 py-1.5 text-xs whitespace-nowrap">{fmtWhen(c.createdAt)}</td>
+                  <td className="px-2 py-1.5 text-xs font-mono whitespace-nowrap">{order.order}{order.openedOn ? ` · ${fmtDay(order.openedOn)}` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        {rows && rows.length > 0 && (
+          <button onClick={run} disabled={busy || !chosen.length}
+            className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-semibold rounded-md">
+            {busy ? 'Closing…' : `Close ${chosen.length} as already serviced`}
+          </button>
+        )}
+        <button onClick={find} disabled={busy}
+          className="px-3 py-1.5 border border-stone-300 hover:bg-stone-50 disabled:opacity-50 text-sm font-semibold rounded-md">
+          {busy && !rows ? 'Looking…' : rows ? 'Look again' : 'Find cases already serviced'}
+        </button>
       </div>
     </section>
   );

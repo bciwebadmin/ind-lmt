@@ -750,6 +750,18 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   "0476-B1", "B5YJ*…") are skipped — ~17 of 1,218 rows in the first file.
   A column mismatch logs **which** columns are missing and the header names
   found (names only), and the same shows in Settings → WIP report.
+- **The report lists COMPLETED service orders** (Erin, Dec 2): a serial
+  match means the service is done. The daily match is unchanged (Sent On
+  Field/Shop cases, order dated on or after the send day).
+- **Clear cases already serviced** (Settings → Telematics, admins only,
+  `ServicedCleanupCard`): a one-time sweep for the test-period backlog. It
+  reads `telematicsWip/latest` (`getTelematicsWipLatest`), lists New /
+  Working cases whose serial is on it — any date
+  (`servicedCleanupMatches`, newest order per serial) — and closes the ticked
+  ones with `servicedCloseChange`: `closed`, reason **Already serviced** (now
+  also in `CLOSE_REASONS`), `closure.workOrder { number, openedOn, source:
+  'service-report' }`. Archive; reopenable. Runs in the browser (rules
+  already let telematics users update cases).
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

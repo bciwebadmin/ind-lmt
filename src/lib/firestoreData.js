@@ -5,7 +5,7 @@
 
 import {
   collection, doc, addDoc, updateDoc, deleteDoc, setDoc,
-  onSnapshot, query, orderBy, limit, writeBatch, getDocs, arrayUnion, arrayRemove
+  onSnapshot, query, orderBy, limit, writeBatch, getDocs, getDoc, arrayUnion, arrayRemove
 } from 'firebase/firestore';
 import { db } from '../firebase';
 
@@ -253,6 +253,13 @@ export function subscribeToTelematicsConfig(callback, onError) {
 
 export async function saveTelematicsConfig(patch) {
   await setDoc(doc(db, 'telematicsConfig', 'settings'), patch, { merge: true });
+}
+
+// telematicsWip/latest — the work orders from the last report that read
+// ({ receivedAt, workOrders }), or null. Read once for the cleanup.
+export async function getTelematicsWipLatest() {
+  const snap = await getDoc(doc(db, 'telematicsWip', 'latest'));
+  return snap.exists() ? snap.data() : null;
 }
 
 // telematicsWip/status — when the last WIP report arrived and what it did.

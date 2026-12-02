@@ -250,8 +250,10 @@ export const CLOSE_REASONS = [
   'Code cleared on its own',
   'Duplicate of another case',
   'No work order opened',       // after the bumps and escalation ran out
+  'Already serviced',           // a completed service order on the serial (Dec 2026)
   'Other'
 ];
+export const SERVICED_REASON = 'Already serviced';
 
 // Who a win is sent to: Settings → Telematics → Destinations. Up to four
 // people each, To or CC (Sean, discovery call), so Carter — or whoever covers
@@ -364,6 +366,38 @@ export function closeChange({ reason, note = '' }, userId, now = new Date().toIS
     patch: { status: 'closed', statusChangedAt: now, statusChangedBy: userId || '', updatedAt: now,
       closure: { reason, note: String(note).trim().slice(0, 2000), at: now, by: userId || '' } },
     event: ev('closed', userId, now, { reason })
+  };
+}
+
+/* ---------- One-time cleanup: already serviced (Erin, Dec 2) ----------
+   The service report lists COMPLETED service orders. Cases still in New or
+   Working whose machine appears on it (any order on the serial, any date —
+   the test-period backlog) can be closed as "Already serviced". Admin-run
+   from Settings with a preview; the daily match is unchanged (Sent On cases,
+   order dated on or after the send day). → [{ c, order }] newest order per
+   case, oldest case first. */
+export function servicedCleanupMatches(cases = [], workOrders = []) {
+  const bySerial = new Map();
+  for (const w of workOrders || []) {
+    const s = String((w && w.serial) || '').toUpperCase();
+    if (!s) continue;
+    const prev = bySerial.get(s);
+    if (!prev || String(w.openedOn || '') > String(prev.openedOn || '')) bySerial.set(s, w);
+  }
+  return (cases || [])
+    .filter(c => c && ['new', 'working'].includes(c.status || 'new'))
+    .map(c => ({ c, order: bySerial.get(String(c.serial || '').toUpperCase()) || null }))
+    .filter(x => x.order)
+    .sort((a, b) => String(a.c.createdAt || '').localeCompare(String(b.c.createdAt || '')));
+}
+export function servicedCloseChange(order, userId, now = new Date().toISOString()) {
+  const number = String((order && order.order) || '').slice(0, 40);
+  const openedOn = String((order && order.openedOn) || '');
+  return {
+    patch: { status: 'closed', statusChangedAt: now, statusChangedBy: userId || '', updatedAt: now,
+      closure: { reason: SERVICED_REASON, note: `Work order ${number}${openedOn ? ` (${openedOn})` : ''} is on the service report.`,
+        at: now, by: userId || '', workOrder: { number, openedOn, source: 'service-report' } } },
+    event: ev('closed', userId, now, { reason: SERVICED_REASON, number, openedOn })
   };
 }
 

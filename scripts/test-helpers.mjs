@@ -987,6 +987,28 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
   check('labels: due / bumped / overdue / escalated', /^Work order due/.test(T.followUpLabel(fc(), {}, at(1)).text) && /^Bumped 1×/.test(T.followUpLabel(fc({ bumps: 1 }), {}, at(50)).text)
     && /Overdue/.test(T.followUpLabel(fc(), {}, { now: t0 + 50 * H }).text) && /Escalated/.test(T.followUpLabel(fc({ escalatedAt: 'x' }), {}, at(1)).text) && T.followUpLabel({ status: 'new' }, {}, at(1)) === null);
   check('close reasons include "No work order opened"', T.CLOSE_REASONS.includes('No work order opened'));
+  // One-time "already serviced" cleanup (Erin, Dec 2)
+  {
+    const cs = [
+      { id: 'a', status: 'new', serial: 'at6399999', createdAt: '2026-11-15T10:00:00Z' },
+      { id: 'b', status: 'working', serial: 'B4SB99999', createdAt: '2026-11-10T10:00:00Z' },
+      { id: 'c', status: 'sent', serial: 'AT6399999', createdAt: '2026-11-01T10:00:00Z' },
+      { id: 'd', status: 'new', serial: 'NOTONLIST1', createdAt: '2026-11-01T10:00:00Z' },
+      { id: 'e', serial: 'AT6399999', createdAt: '2026-11-20T10:00:00Z' }
+    ];
+    const wo = [
+      { order: 'M1000001', serial: 'AT6399999', openedOn: '2026-04-27' },
+      { order: 'M1000009', serial: 'AT6399999', openedOn: '2026-11-02' },
+      { order: 'T2000002', serial: 'B4SB99999', openedOn: '2026-10-01' }
+    ];
+    const m = T.servicedCleanupMatches(cs, wo);
+    check('cleanup: New / Working cases on the report, any date, oldest first, newest order', m.map(x => x.c.id).join() === 'b,a,e' && m[1].order.order === 'M1000009', JSON.stringify(m.map(x => [x.c.id, x.order.order])));
+    check('cleanup: Sent On cases are left to the daily match', !m.some(x => x.c.id === 'c'));
+    const ch = T.servicedCloseChange(wo[1], 'u9', '2026-12-02T15:00:00.000Z');
+    check('cleanup: closes as Already serviced with the order on it', ch.patch.status === 'closed' && ch.patch.closure.reason === 'Already serviced'
+      && T.CLOSE_REASONS.includes('Already serviced') && ch.patch.closure.workOrder.number === 'M1000009' && ch.event.type === 'closed' && /M1000009/.test(ch.patch.closure.note));
+    check('app: cleanup card is admin-only in Telematics Settings', /isAdmin && onCloseServiced && <ServicedCleanupCard/.test(app));
+  }
   const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
   check('rules: WIP docs are read-only to the app', /match \/telematicsWip\/\{docId\} \{\s*allow read:\s+if canUseTelematics\(\);\s*allow write: if false;/.test(rules));
 }
