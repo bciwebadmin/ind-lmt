@@ -92,6 +92,26 @@ function usDate(v) {
   return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
 }
 
+// The report's open date → "YYYY-MM-DD". Prelude's combined service report
+// (Dec 2026) sends ISO dates ("2026-11-20", maybe with a time); the old WIP
+// export sent US dates ("11/20/26").
+function wipDate(v) {
+  const s = String(v || '').trim();
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  return usDate(s.split(/\s+/)[0]);
+}
+
+// Header names are compared loosely: case, spaces, underscores, dots and
+// dashes don't matter ("Order_dt" = "order dt" = "ORDER-DT").
+const headerKey = (h) => String(h || '').trim().toLowerCase().replace(/[\s_.\-]+/g, ' ').trim();
+const WIP_COLUMNS = {
+  order:  ['order#', 'order', 'order #', 'order no', 'order number', 'wo', 'wo#', 'work order', 'work order #', 'ticket', 'ticket#'],
+  date:   ['ord date', 'order date', 'order dt', 'ord dt', 'open date', 'opened', 'date opened', 'open dt'],
+  serial: ['serial #', 'serial', 'serial number', 'serial#', 'serial no'],
+  model:  ['model num', 'model']
+};
+
 // Work order number prefix: M1–M6 look like the branch shops (the Sales
 // Request location codes: M1 Indy, M2 Anderson, M3 Indy North,
 // M4 Ellettsville, M6 Columbus); T* like field trucks. Unconfirmed (Tanner) —
@@ -106,17 +126,23 @@ function workOrderKind(order) {
 
 // The WIP CSV → one entry per work order that has a serial number. Keeps only
 // what matching needs — no customer names, contacts or dollar amounts.
-// → { ok, reason?, workOrders: [{ order, openedOn, serial, model, kind, branch }], rows }
+// → { ok, reason?, missing?, headers?, workOrders: [{ order, openedOn, serial, model, kind, branch }], rows }
+// On missing-columns, `headers` lists the header names found (names only)
+// so the error says what changed.
 function parseWip(text) {
   const rows = parseCsv(text);
   if (!rows.length) return { ok: false, reason: 'empty', workOrders: [], rows: 0 };
-  const head = rows[0].map(h => h.trim().toLowerCase());
-  const col = (...names) => head.findIndex(h => names.includes(h));
-  const iOrder = col('order#', 'order', 'order #', 'wo', 'work order');
-  const iDate = col('ord date', 'order date', 'open date', 'opened');
-  const iSerial = col('serial #', 'serial', 'serial number', 'serial#');
-  const iModel = col('model num', 'model');
-  if (iOrder < 0 || iDate < 0 || iSerial < 0) return { ok: false, reason: 'missing-columns', workOrders: [], rows: rows.length - 1 };
+  const head = rows[0].map(headerKey);
+  const col = (names) => head.findIndex(h => names.map(headerKey).includes(h));
+  const iOrder = col(WIP_COLUMNS.order);
+  const iDate = col(WIP_COLUMNS.date);
+  const iSerial = col(WIP_COLUMNS.serial);
+  const iModel = col(WIP_COLUMNS.model);
+  if (iOrder < 0 || iDate < 0 || iSerial < 0) {
+    const missing = [iOrder < 0 && 'work order', iDate < 0 && 'open date', iSerial < 0 && 'serial'].filter(Boolean);
+    const headers = rows[0].map(h => String(h).trim().slice(0, 40)).filter(Boolean).slice(0, 30);
+    return { ok: false, reason: 'missing-columns', missing, headers, workOrders: [], rows: rows.length - 1 };
+  }
   const byOrder = new Map();
   for (const r of rows.slice(1)) {
     const order = String(r[iOrder] || '').trim().toUpperCase();
@@ -127,7 +153,7 @@ function parseWip(text) {
     const kind = workOrderKind(order);
     byOrder.set(key, {
       order, serial,
-      openedOn: usDate(r[iDate]),
+      openedOn: wipDate(r[iDate]),
       model: iModel >= 0 ? String(r[iModel] || '').trim().slice(0, 40) : '',
       kind,
       branch: kind === 'shop' ? (SHOP_PREFIX_BRANCH[order.slice(0, 2)] || '') : ''
@@ -197,6 +223,6 @@ function followUpState(c, settings, { wipReceivedAt = '', now = Date.now() } = {
 
 module.exports = {
   emailAddressOf, isAddressedTo,
-  verifyResendSignature, parseCsv, usDate, workOrderKind, parseWip, indyDate, matchWorkOrder,
+  verifyResendSignature, parseCsv, usDate, wipDate, WIP_COLUMNS, workOrderKind, parseWip, indyDate, matchWorkOrder,
   FOLLOW_UP_DEFAULTS, followUpSettings, followUpState, SHOP_PREFIX_BRANCH
 };

@@ -2546,8 +2546,13 @@ exports.telematicsWipInbound = onRequest(
 
     const parsed = telematicsWip.parseWip(csv);
     if (!parsed.ok) {
-      console.error(`[telematics-wip] The WIP CSV couldn't be read (${parsed.reason}) — have its columns changed? File: ${filename}`);
-      await recordWipAttempt({ ...meta, filename, status: 'failed', reason: parsed.reason === 'missing-columns' ? 'the CSV is missing Order#, Ord Date or Serial # columns' : 'the CSV was empty' });
+      // Header names only (never row data) so the error says what changed.
+      const found = parsed.reason === 'missing-columns'
+        ? ` Missing: ${(parsed.missing || []).join(', ')}. Headers found: ${(parsed.headers || []).join(' | ') || '(none)'}.` : '';
+      console.error(`[telematics-wip] The WIP CSV couldn't be read (${parsed.reason}) — have its columns changed? File: ${filename}.${found}`);
+      await recordWipAttempt({ ...meta, filename, status: 'failed', reason: parsed.reason === 'missing-columns'
+        ? `the CSV has no ${(parsed.missing || []).join(' / ')} column (found: ${(parsed.headers || []).join(', ').slice(0, 200)})`
+        : 'the CSV was empty' });
       return res.status(422).json({ ok: false, error: parsed.reason });
     }
 

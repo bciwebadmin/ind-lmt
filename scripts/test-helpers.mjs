@@ -940,6 +940,17 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
   check('wip: T prefix is field', wp.workOrders[1].kind === 'field' && wp.workOrders[1].branch === '');
   check('wip: missing columns / empty', W.parseWip('a,b\n1,2').reason === 'missing-columns' && W.parseWip('').reason === 'empty');
   check('wip: dates', W.usDate('11/2/26') === '2026-11-02' && W.usDate('01/15/2027') === '2027-01-15' && W.usDate('soon') === '');
+  // Prelude's combined service report (Dec 2026): Serial, Model, Order#, Customer, Order_dt with ISO dates. Made-up rows.
+  const prel = W.parseWip(['\uFEFF"Serial","Model","Order#","Customer","Order_dt"',
+    '"at6399999","T770-R","M3000001","EXAMPLE CO","2026-11-20"',
+    '"0454","LV600-R","M1000002","PRELUDE INTERNAL INDY","2026-11-10"',
+    '"B4SB99999","T66-R","T2000003","OTHER","2026-11-21 08:15:00"'].join('\r\n'));
+  check('wip: Prelude service report layout (Order_dt, ISO dates)', prel.ok && prel.workOrders.length === 2
+    && JSON.stringify(prel.workOrders[0]) === JSON.stringify({ order: 'M3000001', serial: 'AT6399999', openedOn: '2026-11-20', model: 'T770-R', kind: 'shop', branch: 'Indy North' })
+    && prel.workOrders[1].openedOn === '2026-11-21' && !JSON.stringify(prel.workOrders).includes('EXAMPLE'), JSON.stringify(prel));
+  check('wip: open dates — ISO, ISO with time, US', W.wipDate('2026-11-20') === '2026-11-20' && W.wipDate('2026-1-5T10:00:00Z') === '2026-01-05' && W.wipDate('11/2/26') === '2026-11-02' && W.wipDate('11/02/2026 3:15 PM') === '2026-11-02' && W.wipDate('soon') === '');
+  const bad = W.parseWip('"Serial","Cust","When"\n"X1",a,b');
+  check('wip: a column mismatch names what is missing and the headers found', bad.reason === 'missing-columns' && bad.missing.join() === 'work order,open date' && bad.headers.join() === 'Serial,Cust,When');
   check('indy date: evening UTC is still the same Indy day', W.indyDate('2026-11-12T03:30:00Z') === '2026-11-11' && W.indyDate('2026-11-12T15:00:00Z') === '2026-11-12');
 
   // Matching

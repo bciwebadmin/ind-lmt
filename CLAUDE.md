@@ -740,6 +740,16 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   branch }` in `telematicsWip/latest` (no customer data); `telematicsWip/status`
   feeds Settings and System Health. Pure rules: `functions/telematicsWipRules.js`.
   It was going to be a public URL; Erin chose email instead (Nov 2026).
+- **Report layout (Dec 2026).** The analytics team now sends one combined
+  file, `PreludeIndyService_rpt.csv` (open WIP + service tickets, fault and
+  service-due alike): `Serial, Model, Order#, Customer, Order_dt`, ISO dates.
+  The old export (`Order#, Ord Date, Serial #`, US dates) still works.
+  Columns are found by name (`WIP_COLUMNS`; case, spaces, underscores, dots
+  and dashes ignored); dates by `wipDate` (ISO, ISO + time, or US). Customer
+  is never read. Serials that aren't 5–20 letters/digits (attachments,
+  "0476-B1", "B5YJ*…") are skipped — ~17 of 1,218 rows in the first file.
+  A column mismatch logs **which** columns are missing and the header names
+  found (names only), and the same shows in Settings → WIP report.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are
