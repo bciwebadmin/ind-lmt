@@ -43,7 +43,7 @@ import {
   codeMatchesFilter, codeMatchesQuery, codeCounts, sortCodes, classifyCode,
   CASE_TABS, caseTab, caseStatusLabel, caseCounts, sortCases, caseMatchesQuery,
   CASE_KINDS, caseKind, serviceLabel, lostReasonsFor, caseRaisedAt,
-  caseLevel, canCloseCase, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
+  caseLevel, canCloseCase, caseCustomerName, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
   REPEAT_DEFAULTS, repeatSettings,
   WIN_TIERS, winTier, CLOSE_REASONS, DESTINATION_KINDS, MAX_DESTINATION_RECIPIENTS,
   resolveRecipients, destinationsForTier, suggestedDestination, destinationProblems, isEmail,
@@ -6511,13 +6511,13 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
                   <tr key={c.id} onClick={() => onOpen(c)} className={`cursor-pointer ${st.row} hover:bg-stone-100`}>
                     {canDelete && (
                       <td className="pl-3 pr-1 py-2.5" onClick={e => e.stopPropagation()}>
-                        <input type="checkbox" aria-label={`Select ${(c.customer && c.customer.name) || c.serial}`}
+                        <input type="checkbox" aria-label={`Select ${caseCustomerName(c) || c.serial}`}
                           checked={picked.has(c.id)} onChange={() => togglePick(c.id)} className="accent-brand-500"/>
                       </td>
                     )}
                     <td className={`px-4 py-2.5 text-xs text-stone-600 whitespace-nowrap border-l-4 ${st.bar}`}>{fmtWhen(caseRaisedAt(c))}</td>
                     <td className="px-4 py-2.5">
-                      <div className="font-medium text-stone-900">{(c.customer && c.customer.name) || '—'}</div>
+                      <div className="font-medium text-stone-900">{caseCustomerName(c) || '—'}</div>
                       {c.customer && c.customer.phone && <div className="text-xs text-stone-500 font-mono">{c.customer.phone}</div>}
                     </td>
                     <td className="px-4 py-2.5">
@@ -6548,7 +6548,7 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
               <button key={c.id} type="button" onClick={() => onOpen(c)}
                 className={`w-full text-left p-3 border border-stone-200 border-l-4 ${rowStyle(c).bar} ${rowStyle(c).row} rounded-lg space-y-1`}>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="font-semibold text-stone-900 text-sm">{(c.customer && c.customer.name) || '—'}</div>
+                  <div className="font-semibold text-stone-900 text-sm">{caseCustomerName(c) || '—'}</div>
                   <CaseStatusBadge status={c.status}/>
                 </div>
                 <div className="text-xs text-stone-600">{[c.model, c.serial].filter(Boolean).join(' · ')}</div>
@@ -6757,7 +6757,7 @@ function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, destina
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="font-display text-2xl font-bold text-stone-900">{cust.name || 'Customer'}</h2>
+            <h2 className="font-display text-2xl font-bold text-stone-900">{caseCustomerName(c) || 'Customer'}</h2>
             <CaseStatusBadge status={status}/>
           </div>
           <div className="text-sm text-stone-600 mt-0.5">
@@ -7043,7 +7043,7 @@ function WinCaseModal({ c, destinations = [], onSend, onCancel, onOpenSettings }
   const tier = winTier(tierId);
   return (
     <ModalShell label="Won" icon={CheckCircle2} accent={TELEMATICS_ACCENT} onCancel={() => { if (!busy) onCancel(); }}
-      title="Won — where does it go?" subtitle={`${(c.customer && c.customer.name) || 'This customer'} · ${[c.model, c.serial].filter(Boolean).join(' ')}`}
+      title="Won — where does it go?" subtitle={`${caseCustomerName(c) || 'This customer'} · ${[c.model, c.serial].filter(Boolean).join(' ')}`}
       footer={<>
         <button onClick={onCancel} disabled={busy} className="px-3 py-2 text-sm text-stone-600 hover:text-stone-900 font-medium">Cancel</button>
         <button onClick={send} disabled={busy || !dest || !rec.to.length}
@@ -7663,9 +7663,9 @@ function ServicedCleanupCard({ cases = [], wipStatus, onClose }) {
             <tbody>
               {rows.map(({ c, order }, i) => (
                 <tr key={c.id} className={`border-t border-stone-100 ${i % 2 ? 'bg-stone-50' : 'bg-white'}`}>
-                  <td className="px-2 py-1.5"><input type="checkbox" aria-label={`Close ${(c.customer && c.customer.name) || c.serial}`}
+                  <td className="px-2 py-1.5"><input type="checkbox" aria-label={`Close ${caseCustomerName(c) || c.serial}`}
                     checked={picked.has(c.id)} onChange={() => toggle(c.id)} className="accent-brand-500"/></td>
-                  <td className="px-2 py-1.5">{(c.customer && c.customer.name) || <span className="text-stone-400">—</span>}</td>
+                  <td className="px-2 py-1.5">{caseCustomerName(c) || <span className="text-stone-400">—</span>}</td>
                   <td className="px-2 py-1.5 font-mono text-xs">{c.serial}</td>
                   <td className="px-2 py-1.5 text-xs">{caseKind(c) === 'service' ? 'Service Due' : 'Fault Codes'}</td>
                   <td className="px-2 py-1.5 text-xs">{caseStatusLabel(c.status)}</td>

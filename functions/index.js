@@ -2311,7 +2311,8 @@ function buildTelematicsHandoffHtml({ c, dest, sender, notice = null }) {
     .map(n => `${fmtDateTime(n.at)}: ${n.call ? `Call — ${n.call.result}${n.text ? `: ${n.text}` : ''}` : n.text}`).join('\n\n');
   const senderName = (sender && sender.name) || 'Our telematics specialist';
 
-  const customerRows = row('Customer', cust.name) + row('Phone', cust.phone) + row('Address', cust.address)
+  const custName = telematics.caseCustomerName(c);
+  const customerRows = row('Customer', custName) + row('Phone', cust.phone) + row('Address', cust.address)
     + row('Owner contact', [cust.ownerContact, cust.ownerEmail].filter(Boolean).join(' · '));
   const machineRows = row('Model', c.model) + row('Serial number', c.serial)
     + row('Hours', c.hours != null ? String(c.hours) : '') + row('Inventory status', c.inventoryStatus);
@@ -2357,7 +2358,7 @@ function buildTelematicsHandoffHtml({ c, dest, sender, notice = null }) {
         </tr>` : ''}
         <tr>
           <td style="padding: 28px 28px 16px;">
-            <div style="font-size: 20px; font-weight: 700; color: #1c1917;">${escapeHtml(tier ? tier.label : 'Hand-off')}: ${escapeHtml(cust.name || 'Customer')}</div>
+            <div style="font-size: 20px; font-weight: 700; color: #1c1917;">${escapeHtml(tier ? tier.label : 'Hand-off')}: ${escapeHtml(custName || 'Customer')}</div>
             <div style="font-size: 14px; color: #57534e; margin-top: 6px; line-height: 1.5;">
               ${escapeHtml(senderName)} spoke with this customer about ${isService ? 'a scheduled maintenance service coming due' : 'a Bobcat critical fault code'} and is passing it to ${escapeHtml(dest.name)}.
               ${tier && tier.needsWorkOrder ? 'Please contact the customer and open a work order on this serial number — the LMT watches the WIP for it.' : `Please contact the customer about the parts they need${isService && svc.kitNumber ? ` (kit ${escapeHtml(svc.kitNumber)})` : ''}.`}

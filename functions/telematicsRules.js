@@ -54,6 +54,15 @@ function handoffError(c) {
   return '';
 }
 
+// The name to show for a case's customer (Erin, Dec 7). Some Bobcat emails
+// have no Customer section — only Owner account / Owner contact — so fall
+// back to those. KEEP IN STEP with functions/telematicsRules.js (a test
+// compares them).
+function caseCustomerName(c) {
+  const k = (c && c.customer) || {};
+  return String(k.name || k.ownerAccount || k.ownerContact || '').trim();
+}
+
 // "Field Service — FOXY LNDSCP LLC — T770 T4 AT6330022 — M0217 Hydraulic Filter Plugged"
 function handoffSubject(c) {
   const tier = WIN_TIERS.find(t => t.id === (c.outcome && c.outcome.tier));
@@ -62,8 +71,8 @@ function handoffSubject(c) {
   const fault = c.kind === 'service'
     ? (c.service && c.service.interval ? `${c.service.interval} hr service due` : 'Service due')
     : [c.fault && c.fault.code, c.fault && c.fault.summary].filter(Boolean).join(' ');
-  return ['Telematics: ' + (tier ? tier.label : 'Hand-off'), c.customer && c.customer.name, machine, fault]
+  return ['Telematics: ' + (tier ? tier.label : 'Hand-off'), caseCustomerName(c), machine, fault]
     .filter(Boolean).join(' — ').slice(0, 180);
 }
 
-module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject };
+module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject, caseCustomerName };

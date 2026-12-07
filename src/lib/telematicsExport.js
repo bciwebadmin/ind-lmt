@@ -1,7 +1,7 @@
 // Fault Codes / Service Due → Excel or CSV (Erin, Nov 20). Pure — tested in
 // scripts/test-helpers.mjs; App.jsx only turns the result into a file.
 // Rows are positional: `headers` and every row have the same length.
-import { CASE_TABS, caseTab, caseStatusLabel, caseKind, caseLevel, codeLevelLabel, winTier, sortCases, sortFaultCases } from './telematics.js';
+import { caseCustomerName, CASE_TABS, caseTab, caseStatusLabel, caseKind, caseLevel, codeLevelLabel, winTier, sortCases, sortFaultCases } from './telematics.js';
 
 const iso = (v) => (v ? String(v) : '');
 // "2026-11-20 10:05" in Indianapolis time — readable in Excel and stable in tests.
@@ -33,7 +33,7 @@ const lastCall = (c) => ((c.notes || []).filter(n => n && n.call).sort((a, b) =>
 const COMMON_START = [
   ['Tab', (c) => (CASE_TABS.find(t => t.id === caseTab(c)) || {}).label || ''],
   ['Status', (c) => caseStatusLabel(c.status || 'new')],
-  ['Customer', (c) => (c.customer && c.customer.name) || ''],
+  ['Customer', (c) => caseCustomerName(c)],
   ['Phone', (c) => (c.customer && c.customer.phone) || ''],
   ['Customer address', (c) => (c.customer && c.customer.address) || ''],
   ['Owner account', (c) => (c.customer && c.customer.ownerAccount) || ''],

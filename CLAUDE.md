@@ -778,6 +778,12 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   rows → **Close N** (reason picker) next to Delete (`closeCases`). Closing a
   Sent On case stops its reminders (followUpState only runs on `sent`); a
   closed Won case no longer counts as Won in Reports.
+- **Customer name fallback** (Erin, Dec 7): some Bobcat emails have no
+  Customer section, only Owner account / contact. Show names with
+  `caseCustomerName(c)` (name → ownerAccount → ownerContact) — board, phone
+  cards, case header, Won dialog, cleanup list, export "Customer" column,
+  hand-off email + subject. Copy in functions/telematicsRules.js (drift
+  test). Search also matches owner account / contact. Stored data unchanged.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

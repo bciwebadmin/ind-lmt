@@ -96,6 +96,15 @@ export function caseLevel(c, codesById = {}) {
 // Carter: Critical (repeats too) and Service Due can't be closed — work them
 // to Won or Lost. Admins (Erin, Dec 7) may close any case, any status, at
 // any time — Sent On, Completed and Lost included — except one already Closed.
+// The name to show for a case's customer (Erin, Dec 7). Some Bobcat emails
+// have no Customer section — only Owner account / Owner contact — so fall
+// back to those. KEEP IN STEP with functions/telematicsRules.js (a test
+// compares them).
+export function caseCustomerName(c) {
+  const k = (c && c.customer) || {};
+  return String(k.name || k.ownerAccount || k.ownerContact || '').trim();
+}
+
 export function canCloseCase(c, codesById = {}, { isAdmin = false } = {}) {
   if (!c) return false;
   if (isAdmin) return (c.status || 'new') !== 'closed';
@@ -477,7 +486,7 @@ export function caseMatchesQuery(c, q) {
   const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const digits = String((c.customer && c.customer.phone) || '').replace(/\D/g, '');
-  const hay = [c.serial, c.model, c.customer && c.customer.name, c.customer && c.customer.address,
+  const hay = [c.serial, c.model, c.customer && c.customer.name, c.customer && c.customer.ownerAccount, c.customer && c.customer.ownerContact, c.customer && c.customer.address,
     c.fault && c.fault.code, c.fault && c.fault.summary, c.location && c.location.city, c.branch,
     c.outcome && c.outcome.destinationName,
     c.service && c.service.interval ? `${c.service.interval} hr` : '', c.service && c.service.kitNumber].join(' ').toLowerCase();

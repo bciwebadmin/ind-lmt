@@ -1257,6 +1257,15 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
   check('sort: critical (repeats too) first, newest first within', JSON.stringify(order) === JSON.stringify(['crit-new', 'crit-old', 'rep', 'nc', 'ign']), JSON.stringify(order));
   check('close: critical and repeat-critical can\'t close; service never', !T.canCloseCase(fc('ZZ9', 1), codes) && !T.canCloseCase(fc('M0117', 1, { repeatCritical: rc }), codes)
     && T.canCloseCase(fc('M0117', 1), codes) && T.canCloseCase(fc('X1', 1), codes) && !T.canCloseCase({ kind: 'service' }, codes));
+  {
+    const TR = (await import('node:module')).createRequire(import.meta.url)('../functions/telematicsRules.js');
+    const fx = [{ customer: { name: 'ACME', ownerAccount: 'Owner LLC' } }, { customer: { ownerAccount: 'Owner LLC', ownerContact: 'Pat' } }, { customer: { ownerContact: 'Pat' } }, { customer: {} }, {}, null];
+    check('customer name: falls back to owner account, then owner contact', fx.map(T.caseCustomerName).join('|') === 'ACME|Owner LLC|Pat|||');
+    check('drift: caseCustomerName matches the server', fx.every(c => T.caseCustomerName(c) === TR.caseCustomerName(c)));
+    check('customer name: hand-off subject uses the fallback', /Owner LLC/.test(TR.handoffSubject({ customer: { ownerAccount: 'Owner LLC' }, outcome: { tier: 'field' }, model: 'E48', serial: 'B6EC13922' })));
+    check('customer name: search finds the owner account', T.caseMatchesQuery({ serial: 'X', customer: { ownerAccount: 'Bart Brown LLC' } }, 'bart brown'));
+    check('app: board, case page and Won dialog use caseCustomerName', !/\(c\.customer && c\.customer\.name\) \|\|/.test(app) && /caseCustomerName\(c\) \|\| 'Customer'/.test(app));
+  }
   check('close: admins close anything, any status, except already closed', T.canCloseCase(fc('ZZ9', 1), codes, { isAdmin: true })
     && T.canCloseCase({ kind: 'service', status: 'new' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'sent' }, codes, { isAdmin: true })
     && T.canCloseCase({ status: 'completed' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'lost' }, codes, { isAdmin: true })
