@@ -762,6 +762,14 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   also in `CLOSE_REASONS`), `closure.workOrder { number, openedOn, source:
   'service-report' }`. Archive; reopenable. Runs in the browser (rules
   already let telematics users update cases).
+- **Admins delete cases** (Erin, Dec 7): tick rows on Fault Codes / Service
+  Due (desktop table; tick-all = this page; ticks clear when the tab,
+  filters or search change) → **Delete N**, or **Delete case** on a case
+  page. Both confirm first; deletion is permanent (notes, call log, history
+  go too) — `deleteTelematicsCases` batches 400 per commit. Gated three ways:
+  `onDelete` is only passed for admins, `deleteCases` re-checks the role,
+  and firestore.rules already allow `delete` on telematicsCases to admins
+  only. A Bobcat email for that machine afterwards simply opens a new case.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

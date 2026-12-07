@@ -29,7 +29,7 @@ import {
   addAttachmentRecords, removeAttachmentRecord,
   subscribeToHealth, subscribeToIncidents, setIncidentMuted,
   subscribeToTelematicsCodes, saveTelematicsCode, seedTelematicsCodes,
-  subscribeToTelematicsCases, addTelematicsCase, updateTelematicsCase,
+  subscribeToTelematicsCases, addTelematicsCase, updateTelematicsCase, deleteTelematicsCases,
   subscribeToTelematicsConfig, saveTelematicsConfig, subscribeToTelematicsWipStatus, getTelematicsWipLatest
 } from './lib/firestoreData';
 import {
@@ -1845,6 +1845,21 @@ export default function BobcatIndyCRM() {
     showToast(done === picks.length ? `Closed ${done} case${done === 1 ? '' : 's'} as already serviced` : `Closed ${done} of ${picks.length} — some didn't save`, done === picks.length ? 'success' : 'error');
     return done;
   };
+  // Admins delete cases outright (Erin, Dec 7) — the board's checkboxes or
+  // the case page. Permanent; the rules refuse anyone else.
+  const deleteCases = async (ids) => {
+    if (currentUser.role !== 'admin' || !ids.length) return false;
+    try {
+      const n = await deleteTelematicsCases(ids);
+      if (selectedCaseId && ids.includes(selectedCaseId)) setSelectedCaseId(null);
+      showToast(`Deleted ${n} case${n === 1 ? '' : 's'}`);
+      return true;
+    } catch (e) {
+      console.error('[telematics] delete failed', e);
+      showToast(e && e.code === 'permission-denied' ? 'Only admins can delete cases' : 'Could not delete', 'error');
+      return false;
+    }
+  };
   const addCase = async (doc) => {
     try {
       const id = await addTelematicsCase(doc);
@@ -2956,6 +2971,10 @@ export default function BobcatIndyCRM() {
                     onReopen={() => changeCase(openCase.id, reopenChange(currentUser.id))}
                     onResend={() => sendCaseHandoff(openCase.id)}
                     onOpenSettings={() => goTo(TELEMATICS_SETTINGS_VIEW)}
+                    onDelete={currentUser.role === 'admin' ? async () => {
+                      const back = caseKind(openCase) === 'service' ? TELEMATICS_SERVICE_VIEW : TELEMATICS_BOARD_VIEW;
+                      if (await deleteCases([openCase.id])) goTo(back);
+                    } : null}
                   />
                 );
               }
@@ -2968,6 +2987,7 @@ export default function BobcatIndyCRM() {
                   settings={telematicsSettings} wipReceivedAt={telematicsWipReceivedAt}
                   onOpen={(c) => setSelectedCaseId(c.id)}
                   onAdd={addCase}
+                  onDelete={currentUser.role === 'admin' ? deleteCases : null}
                 />
               );
             })()}
@@ -6306,7 +6326,7 @@ function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users
   );
 }
 
-function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, settings = null, wipReceivedAt = '' }) {
+function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, onDelete = null, settings = null, wipReceivedAt = '' }) {
   const isService = kind === 'service';
   const [tab, setTab] = useState('new');
   const [archiveFilter, setArchiveFilter] = useState('all');
@@ -6335,6 +6355,22 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
   const rows = useMemo(() => (isService ? sortCases : (l) => sortFaultCases(l, codesById))(inTab.filter(c => isService || levelFilter === 'all' || levelOf(c) === levelFilter)),
     [inTab, levelFilter, codesById]);   // eslint-disable-line react-hooks/exhaustive-deps
   const paged = usePaged(rows, { resetKey: `${tab}|${archiveFilter}|${levelFilter}|${branchFilter}|${q}` });
+  // Admin delete (Dec 7): tick rows, then Delete. Ticks clear when the view changes.
+  const canDelete = !!(isAdmin && onDelete);
+  const [picked, setPicked] = useState(() => new Set());
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => { setPicked(new Set()); }, [tab, archiveFilter, levelFilter, branchFilter, q, kind]);
+  const pageIds = paged.rows.map(c => c.id);
+  const allOnPage = pageIds.length > 0 && pageIds.every(id => picked.has(id));
+  const togglePick = (id) => setPicked(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const togglePage = () => setPicked(s => { const n = new Set(s); pageIds.forEach(id => (allOnPage ? n.delete(id) : n.add(id))); return n; });
+  const deletePicked = async () => {
+    const ids = [...picked].filter(id => list.some(c => c.id === id));
+    if (!ids.length) return;
+    if (!window.confirm(`Permanently delete ${ids.length} case${ids.length === 1 ? '' : 's'}? This can’t be undone — the notes, call log and history go too.`)) return;
+    setDeleting(true);
+    try { if (await onDelete(ids)) setPicked(new Set()); } finally { setDeleting(false); }
+  };
 
   if (error) {
     return (
@@ -6402,6 +6438,18 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
         </div>
       )}
 
+      {canDelete && picked.size > 0 && (
+        <div className="flex items-center justify-between gap-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-sm">
+          <span className="text-rose-900 font-medium">{picked.size} selected</span>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setPicked(new Set())} className="px-3 py-1.5 text-stone-600 hover:text-stone-900 font-medium">Clear</button>
+            <button type="button" onClick={deletePicked} disabled={deleting}
+              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold rounded-md flex items-center gap-1.5">
+              <Trash2 size={14}/> {deleting ? 'Deleting…' : `Delete ${picked.size}`}
+            </button>
+          </div>
+        </div>
+      )}
       {rows.length === 0 ? (
         <div className="text-center py-14 border border-dashed border-stone-200 rounded-lg bg-white px-6">
           <Activity size={28} className="mx-auto text-stone-300 mb-3"/>
@@ -6421,6 +6469,11 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
             <table className="w-full text-sm">
               <thead className="bg-stone-50 text-[10px] uppercase tracking-widest text-stone-500">
                 <tr>
+                  {canDelete && (
+                    <th className="pl-3 pr-1 py-2.5 w-8">
+                      <input type="checkbox" aria-label="Select every case on this page" checked={allOnPage} onChange={togglePage} className="accent-brand-500"/>
+                    </th>
+                  )}
                   <th className="text-left px-4 py-2.5 font-semibold">{isService ? 'Came due' : 'Fault started'}</th>
                   <th className="text-left px-4 py-2.5 font-semibold">Customer</th>
                   <th className="text-left px-4 py-2.5 font-semibold">Machine</th>
@@ -6434,6 +6487,12 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
                   const st = rowStyle(c);
                   return (
                   <tr key={c.id} onClick={() => onOpen(c)} className={`cursor-pointer ${st.row} hover:bg-stone-100`}>
+                    {canDelete && (
+                      <td className="pl-3 pr-1 py-2.5" onClick={e => e.stopPropagation()}>
+                        <input type="checkbox" aria-label={`Select ${(c.customer && c.customer.name) || c.serial}`}
+                          checked={picked.has(c.id)} onChange={() => togglePick(c.id)} className="accent-brand-500"/>
+                      </td>
+                    )}
                     <td className={`px-4 py-2.5 text-xs text-stone-600 whitespace-nowrap border-l-4 ${st.bar}`}>{fmtWhen(caseRaisedAt(c))}</td>
                     <td className="px-4 py-2.5">
                       <div className="font-medium text-stone-900">{(c.customer && c.customer.name) || '—'}</div>
@@ -6631,7 +6690,7 @@ function caseEventText(e) {
 }
 
 function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
-  onCloseCase, onConfirmWorkOrder, onReopen, onResend, onOpenSettings, settings = null, wipReceivedAt = '' }) {
+  onCloseCase, onConfirmWorkOrder, onReopen, onResend, onOpenSettings, onDelete = null, settings = null, wipReceivedAt = '' }) {
   const userMap = useMemo(() => Object.fromEntries(users.map(u => [u.id, u])), [users]);
   const who = (id) => (userMap[id] && userMap[id].name) || (id ? 'Someone' : 'The LMT');
   const [note, setNote] = useState('');
@@ -6678,6 +6737,13 @@ function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBac
               : <><CaseCodeChip code={fault.code} codesById={codesById} repeat={c.repeatCritical}/> {fault.summary}</>}
           </div>
         </div>
+        {onDelete && (
+          <button type="button" disabled={busy}
+            onClick={() => { if (window.confirm('Permanently delete this case? This can’t be undone — the notes, call log and history go too.')) run(onDelete); }}
+            className="px-3 py-2 text-sm font-semibold rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-60 flex items-center gap-1.5">
+            <Trash2 size={14}/> Delete case
+          </button>
+        )}
       </div>
 
       <div className="grid md:grid-cols-3 gap-4 items-start">

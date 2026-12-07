@@ -230,6 +230,18 @@ export function subscribeToTelematicsCases(callback, onError) {
     (err) => { console.warn('subscribeToTelematicsCases error:', err.code || err); if (onError) onError(err); });
 }
 
+// Admins only (firestore.rules). Permanent — no Archive, no undo. Batched
+// 400 at a time (Firestore allows 500 writes per batch).
+export async function deleteTelematicsCases(ids = []) {
+  const list = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < list.length; i += 400) {
+    const batch = writeBatch(db);
+    list.slice(i, i + 400).forEach(id => batch.delete(doc(db, 'telematicsCases', id)));
+    await batch.commit();
+  }
+  return list.length;
+}
+
 export async function addTelematicsCase(shape) {
   const ref = await addDoc(collection(db, 'telematicsCases'), shape);
   return ref.id;

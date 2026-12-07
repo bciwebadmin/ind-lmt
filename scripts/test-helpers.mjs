@@ -1008,6 +1008,11 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
     check('cleanup: closes as Already serviced with the order on it', ch.patch.status === 'closed' && ch.patch.closure.reason === 'Already serviced'
       && T.CLOSE_REASONS.includes('Already serviced') && ch.patch.closure.workOrder.number === 'M1000009' && ch.event.type === 'closed' && /M1000009/.test(ch.patch.closure.note));
     check('app: cleanup card is admin-only in Telematics Settings', /isAdmin && onCloseServiced && <ServicedCleanupCard/.test(app));
+    check('app: deleting cases is admin-only (board ticks + case page)', /onDelete=\{currentUser\.role === 'admin' \? deleteCases : null\}/.test(app)
+      && /onDelete=\{currentUser\.role === 'admin' \? async \(\) =>/.test(app) && /const canDelete = !!\(isAdmin && onDelete\);/.test(app)
+      && /if \(currentUser\.role !== 'admin' \|\| !ids\.length\) return false;/.test(app));
+    const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
+    check('rules: only admins delete telematics cases', /match \/telematicsCases\/\{caseId\} \{[^}]*allow delete: if isAdmin\(\);/.test(rules));
   }
   const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
   check('rules: WIP docs are read-only to the app', /match \/telematicsWip\/\{docId\} \{\s*allow read:\s+if canUseTelematics\(\);\s*allow write: if false;/.test(rules));
