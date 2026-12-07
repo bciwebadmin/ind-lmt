@@ -1009,7 +1009,7 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
       && T.CLOSE_REASONS.includes('Already serviced') && ch.patch.closure.workOrder.number === 'M1000009' && ch.event.type === 'closed' && /M1000009/.test(ch.patch.closure.note));
     check('app: cleanup card is admin-only in Telematics Settings', /isAdmin && onCloseServiced && <ServicedCleanupCard/.test(app));
     check('app: deleting cases is admin-only (board ticks + case page)', /onDelete=\{currentUser\.role === 'admin' \? deleteCases : null\}/.test(app)
-      && /onDelete=\{currentUser\.role === 'admin' \? async \(\) =>/.test(app) && /const canDelete = !!\(isAdmin && onDelete\);/.test(app)
+      && /onDelete=\{currentUser\.role === 'admin' \? async \(\) =>/.test(app) && /const canDelete = !!\(isAdmin && \(onDelete \|\| onCloseMany\)\);/.test(app)
       && /if \(currentUser\.role !== 'admin' \|\| !ids\.length\) return false;/.test(app));
     const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
     check('rules: only admins delete telematics cases', /match \/telematicsCases\/\{caseId\} \{[^}]*allow delete: if isAdmin\(\);/.test(rules));
@@ -1257,6 +1257,12 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
   check('sort: critical (repeats too) first, newest first within', JSON.stringify(order) === JSON.stringify(['crit-new', 'crit-old', 'rep', 'nc', 'ign']), JSON.stringify(order));
   check('close: critical and repeat-critical can\'t close; service never', !T.canCloseCase(fc('ZZ9', 1), codes) && !T.canCloseCase(fc('M0117', 1, { repeatCritical: rc }), codes)
     && T.canCloseCase(fc('M0117', 1), codes) && T.canCloseCase(fc('X1', 1), codes) && !T.canCloseCase({ kind: 'service' }, codes));
+  check('close: admins close anything, any status, except already closed', T.canCloseCase(fc('ZZ9', 1), codes, { isAdmin: true })
+    && T.canCloseCase({ kind: 'service', status: 'new' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'sent' }, codes, { isAdmin: true })
+    && T.canCloseCase({ status: 'completed' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'lost' }, codes, { isAdmin: true })
+    && !T.canCloseCase({ status: 'closed' }, codes, { isAdmin: true }) && !T.canCloseCase(fc('ZZ9', 1), codes, { isAdmin: false }));
+  check('app: admin close wiring (case page + board)', /canCloseCase\(c, codesById, \{ isAdmin \}\)/.test(app) && /onCloseMany=\{currentUser\.role === 'admin' \? closeCases : null\}/.test(app)
+    && /isAdmin=\{currentUser\.role === 'admin'\}/.test(app) && /!isOpenStatus && isAdmin && closable/.test(app));
 
   const call = T.callEntry({ result: 'Left a voicemail', text: ' back Tues ' }, 'u', NOW);
   check('call log: entry with result and optional note', call.call.result === 'Left a voicemail' && call.text === 'back Tues' && call.by === 'u' && T.callEntry({ result: 'nope' }, 'u') === null

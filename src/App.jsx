@@ -1860,6 +1860,18 @@ export default function BobcatIndyCRM() {
       return false;
     }
   };
+  // Admins close any cases at any time (Erin, Dec 7) — the board's ticks.
+  const closeCases = async (list, args) => {
+    if (currentUser.role !== 'admin' || !list.length) return false;
+    let done = 0;
+    for (const c of list) {
+      const ch = closeChange(args, currentUser.id);
+      try { await updateTelematicsCase(c.id, ch.patch, { event: ch.event }); done++; }
+      catch (e) { console.error('[telematics] close failed for', c.id, e); }
+    }
+    showToast(done === list.length ? `Closed ${done} case${done === 1 ? '' : 's'}` : `Closed ${done} of ${list.length} — some didn't save`, done === list.length ? 'success' : 'error');
+    return done === list.length;
+  };
   const addCase = async (doc) => {
     try {
       const id = await addTelematicsCase(doc);
@@ -2957,7 +2969,7 @@ export default function BobcatIndyCRM() {
               if (openCase) {
                 return (
                   <TelematicsCasePage
-                    c={openCase} codesById={telematicsCodesById} users={users}
+                    c={openCase} codesById={telematicsCodesById} users={users} isAdmin={currentUser.role === 'admin'}
                     destinations={telematicsDestinations}
                     settings={telematicsSettings} wipReceivedAt={telematicsWipReceivedAt}
                     onBack={() => goTo(caseKind(openCase) === 'service' ? TELEMATICS_SERVICE_VIEW : TELEMATICS_BOARD_VIEW)}
@@ -2988,6 +3000,7 @@ export default function BobcatIndyCRM() {
                   onOpen={(c) => setSelectedCaseId(c.id)}
                   onAdd={addCase}
                   onDelete={currentUser.role === 'admin' ? deleteCases : null}
+                  onCloseMany={currentUser.role === 'admin' ? closeCases : null}
                 />
               );
             })()}
@@ -6326,7 +6339,7 @@ function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users
   );
 }
 
-function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, onDelete = null, settings = null, wipReceivedAt = '' }) {
+function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, onDelete = null, onCloseMany = null, settings = null, wipReceivedAt = '' }) {
   const isService = kind === 'service';
   const [tab, setTab] = useState('new');
   const [archiveFilter, setArchiveFilter] = useState('all');
@@ -6356,9 +6369,11 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
     [inTab, levelFilter, codesById]);   // eslint-disable-line react-hooks/exhaustive-deps
   const paged = usePaged(rows, { resetKey: `${tab}|${archiveFilter}|${levelFilter}|${branchFilter}|${q}` });
   // Admin delete (Dec 7): tick rows, then Delete. Ticks clear when the view changes.
-  const canDelete = !!(isAdmin && onDelete);
+  const canDelete = !!(isAdmin && (onDelete || onCloseMany));
+  const [closingMany, setClosingMany] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
   const [deleting, setDeleting] = useState(false);
+  const pickedClosable = list.filter(c => picked.has(c.id) && (c.status || 'new') !== 'closed');
   useEffect(() => { setPicked(new Set()); }, [tab, archiveFilter, levelFilter, branchFilter, q, kind]);
   const pageIds = paged.rows.map(c => c.id);
   const allOnPage = pageIds.length > 0 && pageIds.every(id => picked.has(id));
@@ -6443,10 +6458,17 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
           <span className="text-rose-900 font-medium">{picked.size} selected</span>
           <div className="flex gap-2">
             <button type="button" onClick={() => setPicked(new Set())} className="px-3 py-1.5 text-stone-600 hover:text-stone-900 font-medium">Clear</button>
-            <button type="button" onClick={deletePicked} disabled={deleting}
+            {onCloseMany && (
+              <button type="button" onClick={() => setClosingMany(true)} disabled={deleting || !pickedClosable.length}
+                title={pickedClosable.length ? 'Close them — they move to the Archive' : 'Already closed'}
+                className="px-3 py-1.5 bg-white border border-stone-300 hover:bg-stone-50 disabled:opacity-50 text-stone-800 font-semibold rounded-md flex items-center gap-1.5">
+                <Archive size={14}/> Close {pickedClosable.length}
+              </button>
+            )}
+            {onDelete && <button type="button" onClick={deletePicked} disabled={deleting}
               className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold rounded-md flex items-center gap-1.5">
               <Trash2 size={14}/> {deleting ? 'Deleting…' : `Delete ${picked.size}`}
-            </button>
+            </button>}
           </div>
         </div>
       )}
@@ -6543,6 +6565,13 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
         </>
       )}
 
+      {closingMany && (
+        <CaseReasonModal title={`Close ${pickedClosable.length} case${pickedClosable.length === 1 ? '' : 's'}`}
+          subtitle="Moves them to the Archive, whatever their status. They can be reopened from there."
+          reasons={isService ? CLOSE_REASONS.filter(r => r !== 'Code cleared on its own') : CLOSE_REASONS}
+          onCancel={() => setClosingMany(false)}
+          onSave={async (args) => { if (await onCloseMany(pickedClosable, args)) { setClosingMany(false); setPicked(new Set()); } }}/>
+      )}
       {adding && (
         <AddCaseModal kind={kind} codes={codes} codesById={codesById} branches={branches} currentUser={currentUser}
           onCancel={() => setAdding(false)}
@@ -6689,7 +6718,7 @@ function caseEventText(e) {
   return CASE_EVENT_LABEL[e.type] || e.type;
 }
 
-function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
+function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
   onCloseCase, onConfirmWorkOrder, onReopen, onResend, onOpenSettings, onDelete = null, settings = null, wipReceivedAt = '' }) {
   const userMap = useMemo(() => Object.fromEntries(users.map(u => [u.id, u])), [users]);
   const who = (id) => (userMap[id] && userMap[id].name) || (id ? 'Someone' : 'The LMT');
@@ -6705,7 +6734,7 @@ function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBac
   const isService = caseKind(c) === 'service';
   const svc = c.service || {};
   // Service Due: only Won or Lost. Critical faults (repeats too): no Close.
-  const closable = canCloseCase(c, codesById);
+  const closable = canCloseCase(c, codesById, { isAdmin });
   const [callResult, setCallResult] = useState('');
   const [callNote, setCallNote] = useState('');
   const callLog = useMemo(() => (c.notes || []).filter(n => n && n.call).sort((a, b) => String(b.at).localeCompare(String(a.at))), [c.notes]);
@@ -6850,15 +6879,15 @@ function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBac
                   <button onClick={() => setModal('win')} disabled={busy} className={`${btn} w-full bg-brand-600 hover:bg-brand-700 text-white`}>
                     <CheckCircle2 size={14}/> Won — send it on
                   </button>
-                  <div className={`grid gap-2 ${isService ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                  <div className={`grid gap-2 ${isService && !isAdmin ? 'grid-cols-1' : 'grid-cols-2'}`}>
                     <button onClick={() => setModal('lost')} disabled={busy} className={`${btn} border border-stone-200 hover:bg-stone-50 text-stone-700`}>Lost</button>
-                    {!isService && (
+                    {(!isService || isAdmin) && (
                       <button onClick={() => setModal('close')} disabled={busy || !closable}
                         title={closable ? 'Nothing to sell — move it to the Archive' : 'Critical cases can’t be closed — mark them Won or Lost'}
                         className={`${btn} border border-stone-200 hover:bg-stone-50 text-stone-700 disabled:hover:bg-white disabled:cursor-not-allowed`}>Close</button>
                     )}
                   </div>
-                  {!isService && !closable && (
+                  {!isService && !closable && !isAdmin && (
                     <div className="text-[11px] text-stone-500">Critical{c.repeatCritical ? ' (repeat)' : ''} — work it to Won or Lost; it can’t be closed.</div>
                   )}
                   {status === 'new' && (
@@ -6916,6 +6945,12 @@ function TelematicsCasePage({ c, codesById, users = [], destinations = [], onBac
                   {c.closure.auto && <div className="text-xs text-stone-500">Filed automatically (before Nov 19, non-critical codes went straight to the Archive). Reopen to work it.</div>}
                   {c.closure.note && <div className="text-xs text-stone-600 whitespace-pre-wrap">{c.closure.note}</div>}
                   {!c.closure.auto && <div className="text-xs text-stone-500">{fmtWhen(c.closure.at)} by {who(c.closure.by)}</div>}</div>
+              )}
+              {/* Admins close any case at any time (Erin, Dec 7). */}
+              {!isOpenStatus && isAdmin && closable && (
+                <button onClick={() => setModal('close')} disabled={busy} className={`${btn} w-full border border-stone-200 hover:bg-stone-50 text-stone-700`}>
+                  <Archive size={14}/> Close (admin)
+                </button>
               )}
               {!isOpenStatus && (
                 <button onClick={() => run(onReopen)} disabled={busy} className="text-xs font-semibold text-stone-600 hover:text-stone-900 flex items-center gap-1 pt-1">

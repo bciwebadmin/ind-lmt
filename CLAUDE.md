@@ -770,6 +770,14 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   `onDelete` is only passed for admins, `deleteCases` re-checks the role,
   and firestore.rules already allow `delete` on telematicsCases to admins
   only. A Bobcat email for that machine afterwards simply opens a new case.
+- **Admins close any case at any time** (Erin, Dec 7): `canCloseCase(c,
+  codesById, { isAdmin })` — admins may close Critical, Service Due, Sent On,
+  Completed and Lost cases (anything not already Closed); Carter's rule is
+  unchanged (no Close on Critical or Service Due). Case page: Close in the
+  Outcome card while open, **Close (admin)** once it isn't. Board: ticked
+  rows → **Close N** (reason picker) next to Delete (`closeCases`). Closing a
+  Sent On case stops its reminders (followUpState only runs on `sent`); a
+  closed Won case no longer counts as Won in Reports.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

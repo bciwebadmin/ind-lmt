@@ -93,8 +93,13 @@ export function caseLevel(c, codesById = {}) {
 
 // Critical cases (repeats included) can't be closed — only Won or Lost
 // (Erin, Nov 20). Service Due cases are only ever Won or Lost.
-export function canCloseCase(c, codesById = {}) {
-  if (!c || c.kind === 'service') return false;
+// Carter: Critical (repeats too) and Service Due can't be closed — work them
+// to Won or Lost. Admins (Erin, Dec 7) may close any case, any status, at
+// any time — Sent On, Completed and Lost included — except one already Closed.
+export function canCloseCase(c, codesById = {}, { isAdmin = false } = {}) {
+  if (!c) return false;
+  if (isAdmin) return (c.status || 'new') !== 'closed';
+  if (c.kind === 'service') return false;
   return caseLevel(c, codesById) !== 'critical';
 }
 
