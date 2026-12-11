@@ -44,7 +44,7 @@ import {
   codeMatchesFilter, codeMatchesQuery, codeCounts, sortCodes, classifyCode,
   CASE_TABS, CASE_STATUSES, caseTab, caseStatusLabel, caseCounts, sortCases, caseMatchesQuery,
   CASE_KINDS, caseKind, serviceLabel, lostReasonsFor, caseRaisedAt,
-  caseLevel, canCloseCase, caseCustomerName, serviceContactKey, cleanServiceContact, serviceContactFor, serviceContactExportTable, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
+  caseLevel, canCloseCase, caseCustomerName, serviceContactKey, customerContactKey, customerMachineCount, cleanServiceContact, serviceContactFor, serviceContactExportTable, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
   REPEAT_DEFAULTS, repeatSettings,
   WIN_TIERS, winTier, CLOSE_REASONS, DESTINATION_KINDS, MAX_DESTINATION_RECIPIENTS,
   resolveRecipients, destinationsForTier, suggestedDestination, destinationProblems, isEmail,
@@ -1873,16 +1873,25 @@ export default function BobcatIndyCRM() {
   // Save (or, with both fields empty, remove) a machine's service contact.
   // It's stored per serial, so every case on that machine shows it; the case
   // it was edited from gets a history line.
-  const saveServiceContact = async (c, form) => {
-    const key = serviceContactKey(c.serial);
-    if (!key) { showToast('This case has no serial number', 'error'); return false; }
+  // scope 'machine' (this serial) or 'customer' (every machine of this
+  // customer without its own contact — Dec 11). Saving customer-wide removes
+  // this machine's own contact so the customer one shows here too.
+  const saveServiceContact = async (c, form, scope = 'machine') => {
+    const mKey = serviceContactKey(c.serial), cKey = customerContactKey(c);
+    const key = scope === 'customer' ? cKey : mKey;
+    if (!key) { showToast(scope === 'customer' ? 'This case has no customer name' : 'This case has no serial number', 'error'); return false; }
     const r = cleanServiceContact(form);
     if (!r.ok) { showToast(r.error, 'error'); return false; }
     const now = new Date().toISOString();
+    const custName = caseCustomerName(c).slice(0, 120);
     try {
-      if (r.contact) {
-        await saveTelematicsContact(key, { serial: key, name: r.contact.name, phone: r.contact.phone,
-          model: String(c.model || '').slice(0, 60), customerName: caseCustomerName(c).slice(0, 120), updatedAt: now, updatedBy: currentUser.id });
+      if (r.contact && scope === 'customer') {
+        await saveTelematicsContact(key, { scope: 'customer', customerKey: key.slice(5), customerName: custName,
+          name: r.contact.name, phone: r.contact.phone, updatedAt: now, updatedBy: currentUser.id });
+        if (mKey && telematicsContactsByKey[mKey]) await deleteTelematicsContact(mKey);
+      } else if (r.contact) {
+        await saveTelematicsContact(key, { scope: 'machine', serial: key, name: r.contact.name, phone: r.contact.phone,
+          model: String(c.model || '').slice(0, 60), customerName: custName, updatedAt: now, updatedBy: currentUser.id });
       } else {
         await deleteTelematicsContact(key);
       }
@@ -1892,10 +1901,11 @@ export default function BobcatIndyCRM() {
       return false;
     }
     try {
-      await updateTelematicsCase(c.id, { updatedAt: now }, { event: { id: `h_${now}_${Math.random().toString(36).slice(2, 7)}`, type: 'contact', at: now, by: currentUser.id,
+      await updateTelematicsCase(c.id, { updatedAt: now }, { event: { id: `h_${now}_${Math.random().toString(36).slice(2, 7)}`, type: 'contact', at: now, by: currentUser.id, scope,
+        ...(scope === 'customer' ? { customer: custName } : {}),
         ...(r.contact ? { name: r.contact.name, phone: r.contact.phone } : { cleared: true }) } });
     } catch (e) { console.warn('[telematics] contact history line not saved', e); }
-    showToast(r.contact ? 'Service contact saved for this machine' : 'Service contact removed');
+    showToast(!r.contact ? 'Service contact removed' : scope === 'customer' ? `Service contact saved for every ${custName} machine` : 'Service contact saved for this machine');
     return true;
   };
   // Admins close any cases at any time (Erin, Dec 7) — the board's ticks.
@@ -3009,7 +3019,8 @@ export default function BobcatIndyCRM() {
                   <TelematicsCasePage
                     c={openCase} codesById={telematicsCodesById} users={users} isAdmin={currentUser.role === 'admin'}
                     serviceContact={serviceContactFor(openCase, telematicsContactsByKey)}
-                    onSaveContact={(form) => saveServiceContact(openCase, form)}
+                    onSaveContact={(form, scope) => saveServiceContact(openCase, form, scope)}
+                    customerMachines={customerMachineCount(telematicsCases || [], customerContactKey(openCase))}
                     destinations={telematicsDestinations}
                     settings={telematicsSettings} wipReceivedAt={telematicsWipReceivedAt}
                     onBack={() => goTo(caseKind(openCase) === 'service' ? TELEMATICS_SERVICE_VIEW : TELEMATICS_BOARD_VIEW)}
@@ -6979,24 +6990,34 @@ function AddCaseModal({ kind = 'fault', codes = [], codesById = {}, branches = [
 function ServiceContactLine({ contact }) {
   if (!contact) return null;
   return (
-    <div className="text-xs text-emerald-800 mt-0.5 flex items-center gap-1" title="Service contact (saved for this machine)">
+    <div className="text-xs text-emerald-800 mt-0.5 flex items-center gap-1" title={contact.scope === 'customer' ? `Service contact for every ${contact.customerName || 'customer'} machine` : 'Service contact for this machine'}>
       <Phone size={11} className="shrink-0"/>
       <span className="truncate">{[contact.name, contact.phone].filter(Boolean).join(' · ')}</span>
     </div>
   );
 }
 
-// Customer card → Service contact (client, Dec 11). Saved per machine
-// (serial), so it shows on every case for it — including the next code. Bobcat's
-// own customer details below are left as they are.
-function ServiceContactBlock({ contact, serial, who, onSave }) {
+// Customer card → Service contact (client, Dec 11). Saved for this machine
+// (serial) or for every machine of the customer (customer-wide); a machine's
+// own contact wins over its customer's. Bobcat's customer details below are
+// left as they are.
+function ServiceContactBlock({ contact, serial, customer = '', customerMachines = 0, who, onSave }) {
   const [editing, setEditing] = useState(false);
   const [f, setF] = useState({ name: '', phone: '' });
+  const [scope, setScope] = useState('machine');
   const [busy, setBusy] = useState(false);
-  const start = () => { setF({ name: (contact && contact.name) || '', phone: (contact && contact.phone) || '' }); setEditing(true); };
-  const save = async (form) => { setBusy(true); try { if (await onSave(form)) setEditing(false); } finally { setBusy(false); } };
+  const start = () => {
+    setF({ name: (contact && contact.name) || '', phone: (contact && contact.phone) || '' });
+    setScope(contact ? contact.scope : 'machine');
+    setEditing(true);
+  };
+  const save = async (form, sc) => { setBusy(true); try { if (await onSave(form, sc)) setEditing(false); } finally { setBusy(false); } };
   const tel = (p) => `tel:${String(p).replace(/[^\d+]/g, '')}`;
-  if (!serial) return null;
+  const machines = `${customerMachines || 1} machine${(customerMachines || 1) === 1 ? '' : 's'} on the board`;
+  if (!serial && !customer) return null;
+  const scopeLine = (d) => (d.scope === 'customer'
+    ? <>For every <b>{customer || d.customerName}</b> machine ({machines})</>
+    : <>This machine only (<span className="font-mono">{serial}</span>)</>);
   return (
     <div className="mb-2 -mx-1 px-3 py-2.5 rounded-md bg-emerald-50 border border-emerald-100">
       <div className="flex items-center justify-between gap-2">
@@ -7011,12 +7032,16 @@ function ServiceContactBlock({ contact, serial, who, onSave }) {
         <div className="mt-1 text-sm">
           <div className="text-stone-900 font-medium">{contact.name || <span className="text-stone-500 font-normal">No name</span>}</div>
           {contact.phone && <a className="text-brand-700 hover:underline" href={tel(contact.phone)}>{contact.phone}</a>}
-          <div className="text-[11px] text-stone-500 mt-0.5">
-            Shows on every case for <span className="font-mono">{serial}</span>{contact.updatedAt ? ` · updated ${fmtWhen(contact.updatedAt)} by ${who(contact.updatedBy)}` : ''}
-          </div>
+          <div className="text-[11px] text-stone-600 mt-0.5">{scopeLine(contact)}</div>
+          {contact.updatedAt && <div className="text-[11px] text-stone-500">Updated {fmtWhen(contact.updatedAt)} by {who(contact.updatedBy)}</div>}
+          {contact.customerWide && (
+            <div className="text-[11px] text-stone-500 mt-1 pt-1 border-t border-emerald-100">
+              {customer}’s contact for their other machines: {[contact.customerWide.name, contact.customerWide.phone].filter(Boolean).join(' · ')}
+            </div>
+          )}
         </div>
       ) : (
-        <div className="mt-1 text-xs text-stone-600">Who to call about service on this machine, if it isn’t the customer Bobcat lists. Saved for every case on <span className="font-mono">{serial}</span>.</div>
+        <div className="mt-1 text-xs text-stone-600">Who to call about service, if it isn’t the customer Bobcat lists. Save it for this machine, or for every machine this customer has.</div>
       ))}
       {editing && (
         <div className="mt-2 space-y-2">
@@ -7026,12 +7051,29 @@ function ServiceContactBlock({ contact, serial, who, onSave }) {
             <input value={f.phone} onChange={e => setF({ ...f, phone: e.target.value })} placeholder="Phone" aria-label="Service contact phone" inputMode="tel"
               className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm bg-white"/>
           </div>
+          <div className="space-y-1" role="radiogroup" aria-label="Use this contact for">
+            {serial && (
+              <label className="flex items-start gap-2 text-xs text-stone-700">
+                <input type="radio" name="contact-scope" checked={scope === 'machine'} onChange={() => setScope('machine')} className="mt-0.5 accent-emerald-700"/>
+                <span>This machine only <span className="font-mono text-stone-500">({serial})</span></span>
+              </label>
+            )}
+            {customer && (
+              <label className="flex items-start gap-2 text-xs text-stone-700">
+                <input type="radio" name="contact-scope" checked={scope === 'customer'} onChange={() => setScope('customer')} className="mt-0.5 accent-emerald-700"/>
+                <span>Every <b>{customer}</b> machine <span className="text-stone-500">({machines}, and any that come in later; a machine with its own contact keeps it)</span></span>
+              </label>
+            )}
+          </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <button type="button" onClick={() => save(f)} disabled={busy || (!f.name.trim() && !f.phone.trim())}
+            <button type="button" onClick={() => save(f, scope)} disabled={busy || (!f.name.trim() && !f.phone.trim())}
               className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold rounded-md">{busy ? 'Saving…' : 'Save'}</button>
             <button type="button" onClick={() => setEditing(false)} disabled={busy} className="px-3 py-1.5 text-sm text-stone-600 hover:text-stone-900">Cancel</button>
             {contact && (
-              <button type="button" disabled={busy} onClick={() => { if (window.confirm('Remove the service contact for this machine? It disappears from every case for it.')) save({ name: '', phone: '' }); }}
+              <button type="button" disabled={busy}
+                onClick={() => { if (window.confirm(contact.scope === 'customer'
+                  ? `Remove ${customer}’s contact? It disappears from every ${customer} machine without its own contact.`
+                  : 'Remove this machine’s service contact? It disappears from every case for this machine.')) save({ name: '', phone: '' }, contact.scope); }}
                 className="ml-auto px-2 py-1.5 text-xs font-semibold text-rose-700 hover:underline">Remove</button>
             )}
           </div>
@@ -7070,7 +7112,10 @@ const CASE_EVENT_LABEL = {
 };
 
 function caseEventText(e) {
-  if (e.type === 'contact') return e.cleared ? 'Service contact removed' : `Service contact set — ${[e.name, e.phone].filter(Boolean).join(' · ')}`;
+  if (e.type === 'contact') {
+    const scope = e.scope === 'customer' ? ` (every ${e.customer || 'customer'} machine)` : '';
+    return e.cleared ? `Service contact removed${scope}` : `Service contact set — ${[e.name, e.phone].filter(Boolean).join(' · ')}${scope}`;
+  }
   if (e.type === 'won') return `Won — ${wonToLabel(e.tier, e.destination)}`;
   if (e.type === 'lost' || e.type === 'closed') return `${CASE_EVENT_LABEL[e.type]} — ${e.reason || ''}`;
   if (e.type === 'emailed') return e.status === 'sent'
@@ -7093,7 +7138,7 @@ function caseEventText(e) {
   return CASE_EVENT_LABEL[e.type] || e.type;
 }
 
-function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, serviceContact = null, onSaveContact = null, destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
+function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, serviceContact = null, onSaveContact = null, customerMachines = 0, destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
   onCloseCase, onConfirmWorkOrder, onReopen, onResend, onOpenSettings, onDelete = null, settings = null, wipReceivedAt = '' }) {
   const userMap = useMemo(() => Object.fromEntries(users.map(u => [u.id, u])), [users]);
   const who = (id) => (userMap[id] && userMap[id].name) || (id ? 'Someone' : 'The LMT');
@@ -7194,7 +7239,7 @@ function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, service
           )}
           <div className="grid sm:grid-cols-2 gap-4">
             <CaseCard title="Customer">
-              {onSaveContact && <ServiceContactBlock contact={serviceContact} serial={c.serial} who={who} onSave={onSaveContact}/>}
+              {onSaveContact && <ServiceContactBlock contact={serviceContact} serial={c.serial} customer={caseCustomerName(c)} customerMachines={customerMachines} who={who} onSave={onSaveContact}/>}
               <CaseField label="Name">{cust.name}</CaseField>
               <CaseField label="Phone">{cust.phone ? <a className="text-brand-700 hover:underline" href={`tel:${cust.phone.replace(/[^\d+]/g, '')}`}>{cust.phone}</a> : null}</CaseField>
               <CaseField label="Address">{cust.address}</CaseField>

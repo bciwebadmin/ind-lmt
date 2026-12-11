@@ -124,30 +124,55 @@ export function cleanServiceContact({ name = '', phone = '' } = {}) {
   if (p && (p.replace(/\D/g, '').length < 7 || /[^\d\s()+.\-x#ext]/i.test(p))) return { ok: false, error: 'That phone number doesn’t look right' };
   return { ok: true, contact: { name: n, phone: p } };
 }
-// The saved contact for a case's machine, or null. contacts = { key: doc }.
-export function serviceContactFor(c, contacts = {}) {
-  const k = serviceContactKey(c && c.serial);
-  const d = k && contacts ? contacts[k] : null;
-  return d && (d.name || d.phone) ? d : null;
+// Customer-wide contacts (client, Dec 11 — "Weihe has 25 machines, always the
+// same contact"): saved once under the customer, used by every machine of
+// theirs that has no contact of its own. Key = "CUST_" + the customer name
+// (caseCustomerName) upper-cased with everything but letters and digits
+// removed, so "Weihe Construction, Inc." and "WEIHE CONSTRUCTION INC" match.
+// Copied in functions/telematicsRules.js (drift test).
+export function customerContactKey(c) {
+  const n = caseCustomerName(c).toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 80);
+  return n ? `CUST_${n}` : '';
 }
-// All saved contacts as a table for Excel / CSV. Model and customer come from
-// the newest case on that machine, when there is one.
+// The contact to use for a case, or null: the machine's own first, else its
+// customer's. The result carries `scope` ('machine' | 'customer') and, when
+// the machine's own contact hides a different customer-wide one, `customerWide`.
+export function serviceContactFor(c, contacts = {}) {
+  if (!contacts) return null;
+  const has = (d) => d && (d.name || d.phone);
+  const mk = serviceContactKey(c && c.serial), ck = customerContactKey(c);
+  const own = mk ? contacts[mk] : null, cust = ck ? contacts[ck] : null;
+  if (has(own)) return { ...own, scope: 'machine', ...(has(cust) ? { customerWide: cust } : {}) };
+  if (has(cust)) return { ...cust, scope: 'customer' };
+  return null;
+}
+// Machines (serials) on the board for a customer — "applies to N machines".
+export function customerMachineCount(cases = [], key = '') {
+  if (!key) return 0;
+  return new Set((cases || []).filter(c => c && c.serial && customerContactKey(c) === key).map(c => serviceContactKey(c.serial))).size;
+}
+// All saved contacts as a table for Excel / CSV: customer-wide ones first
+// (Serial "All machines"), then one row per machine. Model and customer for a
+// machine come from its newest case, when there is one.
 export function serviceContactExportTable(contacts = [], cases = [], userName = () => '') {
   const latest = {};
   for (const c of cases || []) {
     const k = serviceContactKey(c && c.serial);
     if (k && (!latest[k] || String(c.createdAt || '') > String(latest[k].createdAt || ''))) latest[k] = c;
   }
-  const headers = ['Serial', 'Model', 'Customer (Bobcat)', 'Service contact', 'Service contact phone', 'Updated', 'Updated by'];
-  const rows = (contacts || []).filter(d => d && (d.name || d.phone))
+  const headers = ['Applies to', 'Serial', 'Model', 'Customer (Bobcat)', 'Service contact', 'Service contact phone', 'Updated', 'Updated by'];
+  const live = (contacts || []).filter(d => d && (d.name || d.phone));
+  const upd = (d) => [d.updatedAt ? String(d.updatedAt).slice(0, 10) : '', userName(d.updatedBy) || ''];
+  const custRows = live.filter(d => d.scope === 'customer')
+    .slice().sort((a, b) => String(a.customerName || '').localeCompare(String(b.customerName || '')))
+    .map(d => ['All machines for the customer', 'All machines', '', d.customerName || '', d.name || '', d.phone || '', ...upd(d)]);
+  const machineRows = live.filter(d => d.scope !== 'customer')
     .slice().sort((a, b) => String(a.serial || a.id || '').localeCompare(String(b.serial || b.id || '')))
     .map(d => {
-      const k = serviceContactKey(d.serial || d.id);
-      const c = latest[k] || {};
-      return [d.serial || d.id || '', c.model || d.model || '', caseCustomerName(c) || d.customerName || '', d.name || '', d.phone || '',
-        d.updatedAt ? String(d.updatedAt).slice(0, 10) : '', userName(d.updatedBy) || ''];
+      const c = latest[serviceContactKey(d.serial || d.id)] || {};
+      return ['This machine', d.serial || d.id || '', c.model || d.model || '', caseCustomerName(c) || d.customerName || '', d.name || '', d.phone || '', ...upd(d)];
     });
-  return { headers, rows };
+  return { headers, rows: [...custRows, ...machineRows] };
 }
 
 export function canCloseCase(c, codesById = {}, { isAdmin = false } = {}) {

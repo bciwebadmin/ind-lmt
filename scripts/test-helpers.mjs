@@ -1279,12 +1279,26 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
     check('contact: search finds a case by its service contact', T.caseMatchesQuery({ serial: 'B6EC13922', customer: {} }, 'jo 0100', book.B6EC13922) && !T.caseMatchesQuery({ serial: 'B6EC13922', customer: {} }, 'jo'));
     const ct = T.serviceContactExportTable([{ id: 'B6EC13922', serial: 'B6EC13922', name: 'Jo', phone: '317-555-0100', updatedAt: '2026-12-11T15:00:00Z', updatedBy: 'u1' }, { id: 'EMPTY1' }],
       [{ serial: 'B6EC13922', model: 'E48', customer: { ownerAccount: 'Owner LLC' }, createdAt: '2026-12-06' }], (id) => (id === 'u1' ? 'Carter' : ''));
-    check('contact export: one row per machine with its newest case', ct.rows.length === 1 && ct.rows[0].join('|') === 'B6EC13922|E48|Owner LLC|Jo|317-555-0100|2026-12-11|Carter');
+    check('contact export: one row per machine with its newest case', ct.rows.length === 1 && ct.rows[0].join('|') === 'This machine|B6EC13922|E48|Owner LLC|Jo|317-555-0100|2026-12-11|Carter');
+    // Customer-wide contacts (Dec 11, "Weihe has 25 machines")
+    const w1 = { serial: 'W1', customer: { name: 'Weihe Construction, Inc.' } }, w2 = { serial: 'W2', customer: { name: 'WEIHE CONSTRUCTION INC' } }, w3 = { serial: 'W3', customer: { name: 'Weihe Construction Inc' } };
+    check('customer key: punctuation and case ignored; server copy agrees', T.customerContactKey(w1) === 'CUST_WEIHECONSTRUCTIONINC' && T.customerContactKey(w2) === T.customerContactKey(w1)
+      && T.customerContactKey({ customer: {} }) === '' && T.customerContactKey({ customer: { ownerAccount: 'Bart Brown LLC' } }) === 'CUST_BARTBROWNLLC'
+      && [w1, { customer: { ownerAccount: 'a.b' } }, {}, null].every(c => T.customerContactKey(c) === TR.customerContactKey(c)));
+    const wbook = { CUST_WEIHECONSTRUCTIONINC: { scope: 'customer', customerName: 'Weihe Construction, Inc.', name: 'Dan', phone: '317-555-0200' }, W3: { scope: 'machine', serial: 'W3', name: 'Site boss', phone: '317-555-0300' } };
+    check('customer contact: every machine without its own uses it', T.serviceContactFor(w1, wbook).name === 'Dan' && T.serviceContactFor(w1, wbook).scope === 'customer' && T.serviceContactFor(w2, wbook).name === 'Dan');
+    check('customer contact: a machine\'s own contact wins, and notes the customer one', T.serviceContactFor(w3, wbook).name === 'Site boss' && T.serviceContactFor(w3, wbook).scope === 'machine' && T.serviceContactFor(w3, wbook).customerWide.name === 'Dan');
+    check('customer contact: old machine docs (no scope) still work', T.serviceContactFor({ serial: 'b6ec13922' }, book).scope === 'machine');
+    check('customer contact: machine count', T.customerMachineCount([w1, w2, w3, { ...w1, id: 'again' }, { serial: 'X', customer: { name: 'Other' } }], 'CUST_WEIHECONSTRUCTIONINC') === 3);
+    const ce = T.serviceContactExportTable([wbook.W3, { id: 'CUST_WEIHECONSTRUCTIONINC', ...wbook.CUST_WEIHECONSTRUCTIONINC }], [w3]);
+    check('contact export: customer-wide rows first', ce.rows.map(r => r[0] + '/' + r[1]).join() === 'All machines for the customer/All machines,This machine/W3' && ce.rows[0][3] === 'Weihe Construction, Inc.');
     const X = await import('../src/lib/telematicsExport.js');
     const xt = X.caseExportTable([{ serial: 'B6EC13922', kind: 'fault', status: 'new', fault: { code: 'E1' } }], 'fault', { contacts: book });
     check('case export: Service contact columns', xt.headers.includes('Service contact') && xt.rows[0][xt.headers.indexOf('Service contact phone')] === '317-555-0100');
     const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
-    check('rules: service contacts — telematics users, name/phone only, own uid, id = serial', /match \/telematicsContacts\/\{key\}/.test(rules) && /request\.resource\.data\.serial == key/.test(rules) && /hasOnly\(\['serial', 'name', 'phone'/.test(rules));
+    check('rules: service contacts — telematics users, name/phone only, own uid, id = serial or CUST_ + customer key', /match \/telematicsContacts\/\{key\}/.test(rules)
+      && /get\('serial', ''\) == key/.test(rules) && /key == 'CUST_' \+ request\.resource\.data\.get\('customerKey', ''\)/.test(rules) && /hasOnly\(\['scope', 'serial', 'customerKey', 'name', 'phone'/.test(rules));
+    check('hand-off email falls back to the customer-wide contact', /\[telematics\.serviceContactKey\(c && c\.serial\), telematics\.customerContactKey\(c\)\]/.test(readFileSync(join(root, 'functions/index.js'), 'utf8')));
     const fnSrc = readFileSync(join(root, 'functions/index.js'), 'utf8');
     check('hand-off email carries the service contact', /row\('Service contact'/.test(fnSrc) && (fnSrc.match(/contact: await serviceContactOf\(c\)/g) || []).length === 2);
   }

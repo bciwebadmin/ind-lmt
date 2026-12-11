@@ -2276,19 +2276,21 @@ exports.sendTelematicsHandoff = onCall(
   }
 );
 
-// The machine's service contact (telematicsContacts/{serial}), or null. A read
+// The service contact for a case: the machine's own (telematicsContacts/
+// {serial}), else its customer's (telematicsContacts/CUST_…), else null. A read
 // failure just leaves it out of the email.
 async function serviceContactOf(c) {
-  const key = telematics.serviceContactKey(c && c.serial);
-  if (!key) return null;
-  try {
-    const d = await db.collection('telematicsContacts').doc(key).get();
-    const v = d.exists ? d.data() : null;
-    return v && (v.name || v.phone) ? v : null;
-  } catch (err) {
-    console.warn('[telematics] service contact read failed', key, err && err.message ? err.message : err);
-    return null;
+  for (const key of [telematics.serviceContactKey(c && c.serial), telematics.customerContactKey(c)]) {
+    if (!key) continue;
+    try {
+      const d = await db.collection('telematicsContacts').doc(key).get();
+      const v = d.exists ? d.data() : null;
+      if (v && (v.name || v.phone)) return v;
+    } catch (err) {
+      console.warn('[telematics] service contact read failed', key, err && err.message ? err.message : err);
+    }
   }
+  return null;
 }
 
 function buildTelematicsHandoffHtml({ c, dest, sender, notice = null, contact = null }) {

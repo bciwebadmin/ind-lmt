@@ -150,14 +150,19 @@ service cloud.firestore {
                     && request.resource.data.createdBy == resource.data.createdBy;
       allow delete: if isAdmin();
     }
-    // telematicsContacts/{key}: the service contact for one machine (key =
-    // serial, upper-case). Any telematics user may add, change or remove
-    // one; name and phone only, bounded.
+    // telematicsContacts/{key}: a service contact. Machine ones: key = serial
+    // (upper-case), serial == key. Customer-wide ones (Dec 11): key =
+    // "CUST_" + customerKey, scope 'customer'. Any telematics user may add,
+    // change or remove one; name and phone only, bounded.
+    function contactKeyOk(key) {
+      return (request.resource.data.get('scope', 'machine') == 'machine' && request.resource.data.get('serial', '') == key)
+          || (request.resource.data.get('scope', '') == 'customer' && key == 'CUST_' + request.resource.data.get('customerKey', ''));
+    }
     match /telematicsContacts/{key} {
       allow read:   if canUseTelematics();
       allow create, update: if canUseTelematics()
-                            && request.resource.data.keys().hasOnly(['serial', 'name', 'phone', 'model', 'customerName', 'updatedAt', 'updatedBy'])
-                            && request.resource.data.serial == key
+                            && request.resource.data.keys().hasOnly(['scope', 'serial', 'customerKey', 'name', 'phone', 'model', 'customerName', 'updatedAt', 'updatedBy'])
+                            && contactKeyOk(key)
                             && request.resource.data.name is string && request.resource.data.name.size() <= 120
                             && request.resource.data.phone is string && request.resource.data.phone.size() <= 40
                             && request.resource.data.updatedBy == request.auth.uid;

@@ -797,6 +797,18 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   reminder emails (`serviceContactOf`). Rules: telematics users read/write;
   fields hasOnly serial/name/phone/model/customerName/updatedAt/updatedBy,
   `serial == key`, `updatedBy == auth.uid`. Needs a rules deploy.
+  **Customer-wide** (client, Dec 11 — "Weihe has 25 machines"): the form asks
+  "This machine only" or "Every <customer> machine". Customer ones live at
+  `telematicsContacts/CUST_<customerKey>` (`customerContactKey(c)`: "CUST_" +
+  caseCustomerName upper-cased, letters/digits only — copy in
+  telematicsRules.js, drift test), `scope: 'customer'`. `serviceContactFor`
+  uses the machine's own first, else the customer's, and flags the hidden
+  customer one (`customerWide`). Saving customer-wide deletes this machine's
+  own contact so it follows the customer. Old machine docs have no `scope`
+  and still count as machine. Export lists customer rows first ("Applies
+  to"). Rules: `contactKeyOk` (machine: serial == key; customer: key ==
+  'CUST_' + customerKey). Matching is by name, so a customer spelled
+  differently in Bobcat (another word, an abbreviation) won't match.
 - **Exports tab** (Erin, Dec 11; `TELEMATICS_EXPORTS_VIEW`, menu "Exports",
   all telematics users): build any export in one page — **what** (cases,
   service contacts, Code List), **which cases** (board, status, code level,

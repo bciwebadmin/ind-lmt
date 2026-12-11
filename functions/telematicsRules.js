@@ -66,6 +66,11 @@ function caseCustomerName(c) {
   const k = (c && c.customer) || {};
   return String(k.name || k.ownerAccount || k.ownerContact || '').trim();
 }
+// Copy of customerContactKey in src/lib/telematics.js (drift test).
+function customerContactKey(c) {
+  const n = caseCustomerName(c).toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 80);
+  return n ? `CUST_${n}` : '';
+}
 
 // "Field Service — FOXY LNDSCP LLC — T770 T4 AT6330022 — M0217 Hydraulic Filter Plugged"
 function handoffSubject(c) {
@@ -79,4 +84,4 @@ function handoffSubject(c) {
     .filter(Boolean).join(' — ').slice(0, 180);
 }
 
-module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject, caseCustomerName, serviceContactKey };
+module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject, caseCustomerName, serviceContactKey, customerContactKey };
