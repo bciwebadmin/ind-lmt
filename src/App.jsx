@@ -30,6 +30,7 @@ import {
   subscribeToHealth, subscribeToIncidents, setIncidentMuted,
   subscribeToTelematicsCodes, saveTelematicsCode, seedTelematicsCodes,
   subscribeToTelematicsCases, addTelematicsCase, updateTelematicsCase, deleteTelematicsCases,
+  subscribeToTelematicsContacts, saveTelematicsContact, deleteTelematicsContact,
   subscribeToTelematicsConfig, saveTelematicsConfig, subscribeToTelematicsWipStatus, getTelematicsWipLatest
 } from './lib/firestoreData';
 import {
@@ -43,7 +44,7 @@ import {
   codeMatchesFilter, codeMatchesQuery, codeCounts, sortCodes, classifyCode,
   CASE_TABS, caseTab, caseStatusLabel, caseCounts, sortCases, caseMatchesQuery,
   CASE_KINDS, caseKind, serviceLabel, lostReasonsFor, caseRaisedAt,
-  caseLevel, canCloseCase, caseCustomerName, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
+  caseLevel, canCloseCase, caseCustomerName, serviceContactKey, cleanServiceContact, serviceContactFor, serviceContactExportTable, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
   REPEAT_DEFAULTS, repeatSettings,
   WIN_TIERS, winTier, CLOSE_REASONS, DESTINATION_KINDS, MAX_DESTINATION_RECIPIENTS,
   resolveRecipients, destinationsForTier, suggestedDestination, destinationProblems, isEmail,
@@ -1321,6 +1322,14 @@ export default function BobcatIndyCRM() {
     const unsubWip = subscribeToTelematicsWipStatus(setTelematicsWipStatus);
     return () => { unsubCases(); unsubSettings(); unsubWip(); };
   }, [telematicsAccess]);
+  // Service contacts, one per machine (client, Dec 11). { key: doc }.
+  const [telematicsContacts, setTelematicsContacts] = useState([]);
+  useEffect(() => {
+    if (!telematicsAccess) { setTelematicsContacts([]); return; }
+    return subscribeToTelematicsContacts((data) => setTelematicsContacts(data || []), () => setTelematicsContacts([]));
+  }, [telematicsAccess]);
+  const telematicsContactsByKey = useMemo(
+    () => Object.fromEntries(telematicsContacts.map(d => [d.id, d])), [telematicsContacts]);
   const telematicsWipReceivedAt = (telematicsWipStatus && telematicsWipStatus.lastGood && telematicsWipStatus.lastGood.receivedAt) || '';
   const telematicsCodesById = useMemo(
     () => Object.fromEntries((telematicsCodes || []).map(c => [c.code || c.id, c])), [telematicsCodes]);
@@ -1859,6 +1868,34 @@ export default function BobcatIndyCRM() {
       showToast(e && e.code === 'permission-denied' ? 'Only admins can delete cases' : 'Could not delete', 'error');
       return false;
     }
+  };
+  // Save (or, with both fields empty, remove) a machine's service contact.
+  // It's stored per serial, so every case on that machine shows it; the case
+  // it was edited from gets a history line.
+  const saveServiceContact = async (c, form) => {
+    const key = serviceContactKey(c.serial);
+    if (!key) { showToast('This case has no serial number', 'error'); return false; }
+    const r = cleanServiceContact(form);
+    if (!r.ok) { showToast(r.error, 'error'); return false; }
+    const now = new Date().toISOString();
+    try {
+      if (r.contact) {
+        await saveTelematicsContact(key, { serial: key, name: r.contact.name, phone: r.contact.phone,
+          model: String(c.model || '').slice(0, 60), customerName: caseCustomerName(c).slice(0, 120), updatedAt: now, updatedBy: currentUser.id });
+      } else {
+        await deleteTelematicsContact(key);
+      }
+    } catch (e) {
+      console.error('[telematics] service contact save failed', e);
+      showToast(e && e.code === 'permission-denied' ? 'Not allowed — deploy the latest Firestore rules' : 'Could not save the service contact', 'error');
+      return false;
+    }
+    try {
+      await updateTelematicsCase(c.id, { updatedAt: now }, { event: { id: `h_${now}_${Math.random().toString(36).slice(2, 7)}`, type: 'contact', at: now, by: currentUser.id,
+        ...(r.contact ? { name: r.contact.name, phone: r.contact.phone } : { cleared: true }) } });
+    } catch (e) { console.warn('[telematics] contact history line not saved', e); }
+    showToast(r.contact ? 'Service contact saved for this machine' : 'Service contact removed');
+    return true;
   };
   // Admins close any cases at any time (Erin, Dec 7) — the board's ticks.
   const closeCases = async (list, args) => {
@@ -2970,6 +3007,8 @@ export default function BobcatIndyCRM() {
                 return (
                   <TelematicsCasePage
                     c={openCase} codesById={telematicsCodesById} users={users} isAdmin={currentUser.role === 'admin'}
+                    serviceContact={serviceContactFor(openCase, telematicsContactsByKey)}
+                    onSaveContact={(form) => saveServiceContact(openCase, form)}
                     destinations={telematicsDestinations}
                     settings={telematicsSettings} wipReceivedAt={telematicsWipReceivedAt}
                     onBack={() => goTo(caseKind(openCase) === 'service' ? TELEMATICS_SERVICE_VIEW : TELEMATICS_BOARD_VIEW)}
@@ -3001,6 +3040,7 @@ export default function BobcatIndyCRM() {
                   onAdd={addCase}
                   onDelete={currentUser.role === 'admin' ? deleteCases : null}
                   onCloseMany={currentUser.role === 'admin' ? closeCases : null}
+                  contacts={telematicsContactsByKey} contactList={telematicsContacts} allCases={telematicsCases || []}
                 />
               );
             })()}
@@ -6270,9 +6310,33 @@ const SERVICE_ROW_STYLE = { bar: 'border-l-amber-500', row: 'bg-white' };
 // One board per kind (Nov 19): kind 'fault' = Fault Codes, 'service' = Service Due.
 // Export (Nov 20, Erin): this view (tab + filters + search, every page) or
 // the whole board (Excel: an "All" sheet plus one per tab), as Excel or CSV.
-function downloadCaseExport({ kind, scope, format, cases, codesById, users }) {
+function downloadTable(t, file, format, sheetName = 'Sheet1') {
+  if (format === 'csv') {
+    const csv = Papa.unparse({ fields: t.headers, data: t.rows });
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = file;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return;
+  }
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([t.headers, ...t.rows]);
+  ws['!cols'] = t.headers.map(h => ({ wch: Math.min(40, Math.max(12, h.length + 2)) }));
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  XLSX.writeFile(wb, file);
+}
+// Every saved service contact (client, Dec 11).
+function downloadServiceContacts({ contactList, cases, users, format }) {
+  const names = Object.fromEntries((users || []).map(u => [u.id, u.name || u.email || '']));
+  const t = serviceContactExportTable(contactList, cases, (id) => names[id] || '');
+  downloadTable(t, `ind-service-contacts-${new Date().toISOString().slice(0, 10)}.${format === 'csv' ? 'csv' : 'xlsx'}`, format, 'Service contacts');
+}
+
+function downloadCaseExport({ kind, scope, format, cases, codesById, users, contacts = {} }) {
   const names = Object.fromEntries((users || []).map(u => [u.id, u.name || u.email || '']));
   const opts = {
+    contacts,
     codesById,
     userName: (id) => names[id] || '',
     caseUrl: (id) => { try { const u = new URL(window.location.origin); u.searchParams.set('case', id); return u.toString(); } catch { return ''; } }
@@ -6299,7 +6363,7 @@ function downloadCaseExport({ kind, scope, format, cases, codesById, users }) {
   XLSX.writeFile(wb, file);
 }
 
-function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users }) {
+function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users, contacts = {}, contactList = [], everyCase = [] }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
@@ -6309,7 +6373,12 @@ function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
   const board = kind === 'service' ? 'Service Due' : 'Fault Codes';
-  const go = (scope, format) => { setOpen(false); downloadCaseExport({ kind, scope, format, cases: scope.all ? allCases : viewCases, codesById, users }); };
+  const go = (scope, format) => {
+    setOpen(false);
+    if (scope.contacts) { downloadServiceContacts({ contactList, cases: everyCase, users, format }); return; }
+    downloadCaseExport({ kind, scope, format, cases: scope.all ? allCases : viewCases, codesById, users, contacts });
+  };
+  const nContacts = contactList.filter(d => d && (d.name || d.phone)).length;
   const item = (label, sub, scope, format, n) => (
     <button type="button" role="menuitem" disabled={!n} onClick={() => go(scope, format)}
       className="w-full text-left px-3 py-2 hover:bg-stone-50 disabled:opacity-40 disabled:hover:bg-white">
@@ -6333,13 +6402,17 @@ function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users
             {item(`All of ${board} — Excel`, `${allCases.length} cases · a sheet for each tab (New, Working, Sent On, Completed, Archive)`, { label: 'all', all: true }, 'xlsx', allCases.length)}
             {item(`All of ${board} — CSV`, `${allCases.length} cases · one file, with a Tab column`, { label: 'all', all: true }, 'csv', allCases.length)}
           </div>
+          <div>
+            {item('Service contacts — Excel', `${nContacts} machine${nContacts === 1 ? '' : 's'} with a service contact (both boards)`, { contacts: true }, 'xlsx', nContacts)}
+            {item('Service contacts — CSV', `${nContacts} machine${nContacts === 1 ? '' : 's'}`, { contacts: true }, 'csv', nContacts)}
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, onDelete = null, onCloseMany = null, settings = null, wipReceivedAt = '' }) {
+function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById, codes, branches, currentUser, users = [], onOpen, onAdd, onDelete = null, onCloseMany = null, contacts = {}, contactList = [], allCases = [], settings = null, wipReceivedAt = '' }) {
   const isService = kind === 'service';
   const [tab, setTab] = useState('new');
   const [archiveFilter, setArchiveFilter] = useState('all');
@@ -6358,7 +6431,7 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
     caseTab(c) === tab
     && (tab !== 'archive' || archiveFilter === 'all' || c.status === archiveFilter)
     && (branchFilter === 'All' || (c.branch || '') === branchFilter)
-    && caseMatchesQuery(c, q)), [list, tab, archiveFilter, branchFilter, q]);   // eslint-disable-line react-hooks/exhaustive-deps
+    && caseMatchesQuery(c, q, serviceContactFor(c, contacts))), [list, tab, archiveFilter, branchFilter, q, contacts]);   // eslint-disable-line react-hooks/exhaustive-deps
   const levelCounts = useMemo(() => {
     const n = { all: inTab.length, critical: 0, noncritical: 0, ignore: 0 };
     inTab.forEach(c => { n[levelOf(c)]++; });
@@ -6411,7 +6484,7 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
           <input value={q} onChange={e => setQ(e.target.value)} placeholder={isService ? 'Search customer, serial, model, interval, phone…' : 'Search customer, serial, model, code, phone…'}
             className="w-full pl-8 pr-3 py-2 border border-stone-200 rounded-md text-sm bg-white"/>
         </div>
-        <CaseExportMenu kind={kind} codesById={codesById} users={users} allCases={list}
+        <CaseExportMenu kind={kind} codesById={codesById} users={users} allCases={list} contacts={contacts} contactList={contactList} everyCase={allCases}
           viewCases={rows}
           viewLabel={[CASE_TABS.find(t => t.id === tab).label, tab === 'archive' && archiveFilter !== 'all' ? archiveFilter : '',
             !isService && levelFilter !== 'all' ? codeLevelLabel(levelFilter) : '', branchFilter !== 'All' ? branchFilter : '', q ? 'search' : ''].filter(Boolean).join(' · ')}/>
@@ -6519,6 +6592,7 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
                     <td className="px-4 py-2.5">
                       <div className="font-medium text-stone-900">{caseCustomerName(c) || '—'}</div>
                       {c.customer && c.customer.phone && <div className="text-xs text-stone-500 font-mono">{c.customer.phone}</div>}
+                      <ServiceContactLine contact={serviceContactFor(c, contacts)}/>
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="text-stone-800">{c.model || '—'}</div>
@@ -6552,6 +6626,7 @@ function TelematicsBoardView({ kind = 'fault', cases, error, isAdmin, codesById,
                   <CaseStatusBadge status={c.status}/>
                 </div>
                 <div className="text-xs text-stone-600">{[c.model, c.serial].filter(Boolean).join(' · ')}</div>
+                <ServiceContactLine contact={serviceContactFor(c, contacts)}/>
                 <div>{isService
                   ? <><ServiceChip c={c}/> <span className="text-xs text-stone-500">{c.hours != null ? `${c.hours} hrs now` : ''}</span></>
                   : <><CaseCodeChip code={c.fault && c.fault.code} codesById={codesById} repeat={c.repeatCritical}/> <span className="text-xs text-stone-500">{c.fault && c.fault.summary}</span></>}</div>
@@ -6668,6 +6743,72 @@ function AddCaseModal({ kind = 'fault', codes = [], codesById = {}, branches = [
   );
 }
 
+// One line on the board: who to call about servicing this machine.
+function ServiceContactLine({ contact }) {
+  if (!contact) return null;
+  return (
+    <div className="text-xs text-emerald-800 mt-0.5 flex items-center gap-1" title="Service contact (saved for this machine)">
+      <Phone size={11} className="shrink-0"/>
+      <span className="truncate">{[contact.name, contact.phone].filter(Boolean).join(' · ')}</span>
+    </div>
+  );
+}
+
+// Customer card → Service contact (client, Dec 11). Saved per machine
+// (serial), so it shows on every case for it — including the next code. Bobcat's
+// own customer details below are left as they are.
+function ServiceContactBlock({ contact, serial, who, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [f, setF] = useState({ name: '', phone: '' });
+  const [busy, setBusy] = useState(false);
+  const start = () => { setF({ name: (contact && contact.name) || '', phone: (contact && contact.phone) || '' }); setEditing(true); };
+  const save = async (form) => { setBusy(true); try { if (await onSave(form)) setEditing(false); } finally { setBusy(false); } };
+  const tel = (p) => `tel:${String(p).replace(/[^\d+]/g, '')}`;
+  if (!serial) return null;
+  return (
+    <div className="mb-2 -mx-1 px-3 py-2.5 rounded-md bg-emerald-50 border border-emerald-100">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[11px] uppercase tracking-widest font-bold text-emerald-800">Service contact</div>
+        {!editing && (
+          <button type="button" onClick={start} className="text-xs font-semibold text-emerald-800 hover:underline">
+            {contact ? 'Edit' : '+ Add'}
+          </button>
+        )}
+      </div>
+      {!editing && (contact ? (
+        <div className="mt-1 text-sm">
+          <div className="text-stone-900 font-medium">{contact.name || <span className="text-stone-500 font-normal">No name</span>}</div>
+          {contact.phone && <a className="text-brand-700 hover:underline" href={tel(contact.phone)}>{contact.phone}</a>}
+          <div className="text-[11px] text-stone-500 mt-0.5">
+            Shows on every case for <span className="font-mono">{serial}</span>{contact.updatedAt ? ` · updated ${fmtWhen(contact.updatedAt)} by ${who(contact.updatedBy)}` : ''}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-1 text-xs text-stone-600">Who to call about service on this machine, if it isn’t the customer Bobcat lists. Saved for every case on <span className="font-mono">{serial}</span>.</div>
+      ))}
+      {editing && (
+        <div className="mt-2 space-y-2">
+          <div className="grid sm:grid-cols-2 gap-2">
+            <input value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Name" aria-label="Service contact name" autoFocus
+              className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm bg-white"/>
+            <input value={f.phone} onChange={e => setF({ ...f, phone: e.target.value })} placeholder="Phone" aria-label="Service contact phone" inputMode="tel"
+              className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm bg-white"/>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button type="button" onClick={() => save(f)} disabled={busy || (!f.name.trim() && !f.phone.trim())}
+              className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold rounded-md">{busy ? 'Saving…' : 'Save'}</button>
+            <button type="button" onClick={() => setEditing(false)} disabled={busy} className="px-3 py-1.5 text-sm text-stone-600 hover:text-stone-900">Cancel</button>
+            {contact && (
+              <button type="button" disabled={busy} onClick={() => { if (window.confirm('Remove the service contact for this machine? It disappears from every case for it.')) save({ name: '', phone: '' }); }}
+                className="ml-auto px-2 py-1.5 text-xs font-semibold text-rose-700 hover:underline">Remove</button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CaseField({ label, children }) {
   if (children === null || children === undefined || children === '' || children === false) return null;
   return (
@@ -6692,10 +6833,12 @@ function CaseCard({ title, children, action = null }) {
 
 const CASE_EVENT_LABEL = {
   created: 'Case created', status: 'Started working', won: 'Won', lost: 'Lost', closed: 'Closed',
-  reopened: 'Reopened', emailed: 'Hand-off email', work_order: 'Work order confirmed', alert: 'Bobcat sent the code again'
+  reopened: 'Reopened', emailed: 'Hand-off email', work_order: 'Work order confirmed', alert: 'Bobcat sent the code again',
+  contact: 'Service contact'
 };
 
 function caseEventText(e) {
+  if (e.type === 'contact') return e.cleared ? 'Service contact removed' : `Service contact set — ${[e.name, e.phone].filter(Boolean).join(' · ')}`;
   if (e.type === 'won') return `Won — ${wonToLabel(e.tier, e.destination)}`;
   if (e.type === 'lost' || e.type === 'closed') return `${CASE_EVENT_LABEL[e.type]} — ${e.reason || ''}`;
   if (e.type === 'emailed') return e.status === 'sent'
@@ -6718,7 +6861,7 @@ function caseEventText(e) {
   return CASE_EVENT_LABEL[e.type] || e.type;
 }
 
-function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
+function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, serviceContact = null, onSaveContact = null, destinations = [], onBack, onAddNote, onLogCall, onStartWorking, onWin, onLose,
   onCloseCase, onConfirmWorkOrder, onReopen, onResend, onOpenSettings, onDelete = null, settings = null, wipReceivedAt = '' }) {
   const userMap = useMemo(() => Object.fromEntries(users.map(u => [u.id, u])), [users]);
   const who = (id) => (userMap[id] && userMap[id].name) || (id ? 'Someone' : 'The LMT');
@@ -6819,6 +6962,7 @@ function TelematicsCasePage({ c, codesById, users = [], isAdmin = false, destina
           )}
           <div className="grid sm:grid-cols-2 gap-4">
             <CaseCard title="Customer">
+              {onSaveContact && <ServiceContactBlock contact={serviceContact} serial={c.serial} who={who} onSave={onSaveContact}/>}
               <CaseField label="Name">{cust.name}</CaseField>
               <CaseField label="Phone">{cust.phone ? <a className="text-brand-700 hover:underline" href={`tel:${cust.phone.replace(/[^\d+]/g, '')}`}>{cust.phone}</a> : null}</CaseField>
               <CaseField label="Address">{cust.address}</CaseField>

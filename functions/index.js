@@ -2253,7 +2253,7 @@ exports.sendTelematicsHandoff = onCall(
     }
 
     const senderEmail = caller.email && caller.email.includes('@') ? caller.email.trim() : '';
-    const html = buildTelematicsHandoffHtml({ c, dest, sender: caller });
+    const html = buildTelematicsHandoffHtml({ c, dest, sender: caller, contact: await serviceContactOf(c) });
     try {
       const resend = new Resend(RESEND_API_KEY.value());
       const message = { from: EMAIL_FROM.value(), to, subject: telematics.handoffSubject(c), html };
@@ -2276,7 +2276,22 @@ exports.sendTelematicsHandoff = onCall(
   }
 );
 
-function buildTelematicsHandoffHtml({ c, dest, sender, notice = null }) {
+// The machine's service contact (telematicsContacts/{serial}), or null. A read
+// failure just leaves it out of the email.
+async function serviceContactOf(c) {
+  const key = telematics.serviceContactKey(c && c.serial);
+  if (!key) return null;
+  try {
+    const d = await db.collection('telematicsContacts').doc(key).get();
+    const v = d.exists ? d.data() : null;
+    return v && (v.name || v.phone) ? v : null;
+  } catch (err) {
+    console.warn('[telematics] service contact read failed', key, err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+function buildTelematicsHandoffHtml({ c, dest, sender, notice = null, contact = null }) {
   const row = (label, value) => {
     const v = value === undefined || value === null ? '' : String(value).trim();
     if (!v) return '';
@@ -2312,7 +2327,8 @@ function buildTelematicsHandoffHtml({ c, dest, sender, notice = null }) {
   const senderName = (sender && sender.name) || 'Our telematics specialist';
 
   const custName = telematics.caseCustomerName(c);
-  const customerRows = row('Customer', custName) + row('Phone', cust.phone) + row('Address', cust.address)
+  const customerRows = row('Service contact', contact ? [contact.name, contact.phone].filter(Boolean).join(' · ') : '')
+    + row('Customer', custName) + row('Phone', cust.phone) + row('Address', cust.address)
     + row('Owner contact', [cust.ownerContact, cust.ownerEmail].filter(Boolean).join(' · '));
   const machineRows = row('Model', c.model) + row('Serial number', c.serial)
     + row('Hours', c.hours != null ? String(c.hours) : '') + row('Inventory status', c.inventoryStatus);
@@ -2637,7 +2653,7 @@ async function runTelematicsFollowUps({ wipReceivedAt = '' } = {}) {
       continue;
     }
     try {
-      const html = buildTelematicsHandoffHtml({ c, dest, sender, notice });
+      const html = buildTelematicsHandoffHtml({ c, dest, sender, notice, contact: await serviceContactOf(c) });
       const result = await resend.emails.send({ from: EMAIL_FROM.value(), to, ...(cc.length ? { cc } : {}), ...(senderEmail ? { reply_to: senderEmail } : {}), subject, html });
       if (result.error) throw new Error(result.error.message || JSON.stringify(result.error));
       await d.ref.update({ ...patch, history: admin.firestore.FieldValue.arrayUnion({ ...event, status: 'sent' }) });

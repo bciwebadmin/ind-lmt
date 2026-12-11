@@ -150,6 +150,19 @@ service cloud.firestore {
                     && request.resource.data.createdBy == resource.data.createdBy;
       allow delete: if isAdmin();
     }
+    // telematicsContacts/{key}: the service contact for one machine (key =
+    // serial, upper-case). Any telematics user may add, change or remove
+    // one; name and phone only, bounded.
+    match /telematicsContacts/{key} {
+      allow read:   if canUseTelematics();
+      allow create, update: if canUseTelematics()
+                            && request.resource.data.keys().hasOnly(['serial', 'name', 'phone', 'model', 'customerName', 'updatedAt', 'updatedBy'])
+                            && request.resource.data.serial == key
+                            && request.resource.data.name is string && request.resource.data.name.size() <= 120
+                            && request.resource.data.phone is string && request.resource.data.phone.size() <= 40
+                            && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if canUseTelematics();
+    }
     // telematicsConfig/settings: destinations (who a win is sent to). Edited
     // by telematics users (Tanner) as well as admins (Sean, discovery call).
     match /telematicsConfig/{docId} {

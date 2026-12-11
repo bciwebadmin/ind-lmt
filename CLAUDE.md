@@ -784,6 +784,19 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   cards, case header, Won dialog, cleanup list, export "Customer" column,
   hand-off email + subject. Copy in functions/telematicsRules.js (drift
   test). Search also matches owner account / contact. Stored data unchanged.
+- **Service contacts** (client, Dec 11): Bobcat's customer details are set
+  at sale and often wrong for service. Customer card → **Service contact**
+  (name + phone), saved in `telematicsContacts/{key}`, key =
+  `serviceContactKey(serial)` (upper-case, no spaces, "/"→"_"; copy in
+  functions/telematicsRules.js, drift test). Per machine, so it shows on every
+  case for that serial — past, current and the next code. Bobcat's fields
+  are never changed. Saving / removing adds a `contact` history line on the
+  case it was edited from. Shown on board rows (green phone line), searchable,
+  in the case export (two columns), in **Export → Service contacts**
+  (`serviceContactExportTable`, all machines), and in the hand-off and
+  reminder emails (`serviceContactOf`). Rules: telematics users read/write;
+  fields hasOnly serial/name/phone/model/customerName/updatedAt/updatedBy,
+  `serial == key`, `updatedBy == auth.uid`. Needs a rules deploy.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

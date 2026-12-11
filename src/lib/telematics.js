@@ -105,6 +105,51 @@ export function caseCustomerName(c) {
   return String(k.name || k.ownerAccount || k.ownerContact || '').trim();
 }
 
+// Service contacts (client, Dec 11): who to actually call about servicing a
+// machine — Bobcat's customer details are set at the time of sale and are
+// often out of date. One per machine, stored in telematicsContacts/{key},
+// key = the serial (upper-case, no spaces; "/" can't be in a document id).
+// Shown on every case for that serial, past and future, so it carries over
+// when the next code comes in. Bobcat's own details are never changed.
+// serviceContactKey is copied in functions/telematicsRules.js (drift test).
+export function serviceContactKey(serial) {
+  return String(serial || '').toUpperCase().replace(/\s+/g, '').replace(/\//g, '_').slice(0, 60);
+}
+// What the form saves → { ok, error?, contact? }. Empty name AND phone means
+// "remove the contact" ({ ok: true, contact: null }).
+export function cleanServiceContact({ name = '', phone = '' } = {}) {
+  const n = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const p = String(phone || '').trim().slice(0, 40);
+  if (!n && !p) return { ok: true, contact: null };
+  if (p && (p.replace(/\D/g, '').length < 7 || /[^\d\s()+.\-x#ext]/i.test(p))) return { ok: false, error: 'That phone number doesn’t look right' };
+  return { ok: true, contact: { name: n, phone: p } };
+}
+// The saved contact for a case's machine, or null. contacts = { key: doc }.
+export function serviceContactFor(c, contacts = {}) {
+  const k = serviceContactKey(c && c.serial);
+  const d = k && contacts ? contacts[k] : null;
+  return d && (d.name || d.phone) ? d : null;
+}
+// All saved contacts as a table for Excel / CSV. Model and customer come from
+// the newest case on that machine, when there is one.
+export function serviceContactExportTable(contacts = [], cases = [], userName = () => '') {
+  const latest = {};
+  for (const c of cases || []) {
+    const k = serviceContactKey(c && c.serial);
+    if (k && (!latest[k] || String(c.createdAt || '') > String(latest[k].createdAt || ''))) latest[k] = c;
+  }
+  const headers = ['Serial', 'Model', 'Customer (Bobcat)', 'Service contact', 'Service contact phone', 'Updated', 'Updated by'];
+  const rows = (contacts || []).filter(d => d && (d.name || d.phone))
+    .slice().sort((a, b) => String(a.serial || a.id || '').localeCompare(String(b.serial || b.id || '')))
+    .map(d => {
+      const k = serviceContactKey(d.serial || d.id);
+      const c = latest[k] || {};
+      return [d.serial || d.id || '', c.model || d.model || '', caseCustomerName(c) || d.customerName || '', d.name || '', d.phone || '',
+        d.updatedAt ? String(d.updatedAt).slice(0, 10) : '', userName(d.updatedBy) || ''];
+    });
+  return { headers, rows };
+}
+
 export function canCloseCase(c, codesById = {}, { isAdmin = false } = {}) {
   if (!c) return false;
   if (isAdmin) return (c.status || 'new') !== 'closed';
@@ -482,11 +527,11 @@ export function buildManualCase(f, userId, now = new Date().toISOString()) {
   return { errors, doc };
 }
 
-export function caseMatchesQuery(c, q) {
+export function caseMatchesQuery(c, q, contact = null) {
   const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const digits = String((c.customer && c.customer.phone) || '').replace(/\D/g, '');
-  const hay = [c.serial, c.model, c.customer && c.customer.name, c.customer && c.customer.ownerAccount, c.customer && c.customer.ownerContact, c.customer && c.customer.address,
+  const digits = [(c.customer && c.customer.phone), contact && contact.phone].map(v => String(v || '').replace(/\D/g, '')).join(' ');
+  const hay = [c.serial, c.model, c.customer && c.customer.name, contact && contact.name, c.customer && c.customer.ownerAccount, c.customer && c.customer.ownerContact, c.customer && c.customer.address,
     c.fault && c.fault.code, c.fault && c.fault.summary, c.location && c.location.city, c.branch,
     c.outcome && c.outcome.destinationName,
     c.service && c.service.interval ? `${c.service.interval} hr` : '', c.service && c.service.kitNumber].join(' ').toLowerCase();

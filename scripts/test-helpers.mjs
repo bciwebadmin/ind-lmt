@@ -1266,6 +1266,28 @@ console.log(`  routing grid: ${branches.length} branches x ${depts.length} depar
     check('customer name: search finds the owner account', T.caseMatchesQuery({ serial: 'X', customer: { ownerAccount: 'Bart Brown LLC' } }, 'bart brown'));
     check('app: board, case page and Won dialog use caseCustomerName', !/\(c\.customer && c\.customer\.name\) \|\|/.test(app) && /caseCustomerName\(c\) \|\| 'Customer'/.test(app));
   }
+  {
+    // Service contacts (client, Dec 11)
+    const TR = (await import('node:module')).createRequire(import.meta.url)('../functions/telematicsRules.js');
+    check('contact key: serial upper-case, no spaces or slashes; matches the server', T.serviceContactKey(' b6ec 13922 ') === 'B6EC13922' && T.serviceContactKey('A/B') === 'A_B'
+      && ['b6ec13922', 'x/y 1', '', null].every(s => T.serviceContactKey(s) === TR.serviceContactKey(s)));
+    check('contact clean: trims, empty = remove, bad phone refused', JSON.stringify(T.cleanServiceContact({ name: '  Jo   Smith ', phone: ' (317) 555-0100 ' })) === JSON.stringify({ ok: true, contact: { name: 'Jo Smith', phone: '(317) 555-0100' } })
+      && T.cleanServiceContact({ name: ' ', phone: '' }).contact === null && !T.cleanServiceContact({ phone: 'call me' }).ok && !T.cleanServiceContact({ phone: '555' }).ok
+      && T.cleanServiceContact({ name: 'Jo' }).ok && T.cleanServiceContact({ phone: '317.555.0100 x12' }).ok);
+    const book = { B6EC13922: { name: 'Jo', phone: '317-555-0100', serial: 'B6EC13922' } };
+    check('contact carries to every case on the machine', T.serviceContactFor({ serial: 'b6ec13922' }, book).name === 'Jo' && T.serviceContactFor({ serial: 'OTHER1' }, book) === null);
+    check('contact: search finds a case by its service contact', T.caseMatchesQuery({ serial: 'B6EC13922', customer: {} }, 'jo 0100', book.B6EC13922) && !T.caseMatchesQuery({ serial: 'B6EC13922', customer: {} }, 'jo'));
+    const ct = T.serviceContactExportTable([{ id: 'B6EC13922', serial: 'B6EC13922', name: 'Jo', phone: '317-555-0100', updatedAt: '2026-12-11T15:00:00Z', updatedBy: 'u1' }, { id: 'EMPTY1' }],
+      [{ serial: 'B6EC13922', model: 'E48', customer: { ownerAccount: 'Owner LLC' }, createdAt: '2026-12-06' }], (id) => (id === 'u1' ? 'Carter' : ''));
+    check('contact export: one row per machine with its newest case', ct.rows.length === 1 && ct.rows[0].join('|') === 'B6EC13922|E48|Owner LLC|Jo|317-555-0100|2026-12-11|Carter');
+    const X = await import('../src/lib/telematicsExport.js');
+    const xt = X.caseExportTable([{ serial: 'B6EC13922', kind: 'fault', status: 'new', fault: { code: 'E1' } }], 'fault', { contacts: book });
+    check('case export: Service contact columns', xt.headers.includes('Service contact') && xt.rows[0][xt.headers.indexOf('Service contact phone')] === '317-555-0100');
+    const rules = readFileSync(join(root, 'firestore.rules'), 'utf8');
+    check('rules: service contacts — telematics users, name/phone only, own uid, id = serial', /match \/telematicsContacts\/\{key\}/.test(rules) && /request\.resource\.data\.serial == key/.test(rules) && /hasOnly\(\['serial', 'name', 'phone'/.test(rules));
+    const fnSrc = readFileSync(join(root, 'functions/index.js'), 'utf8');
+    check('hand-off email carries the service contact', /row\('Service contact'/.test(fnSrc) && (fnSrc.match(/contact: await serviceContactOf\(c\)/g) || []).length === 2);
+  }
   check('close: admins close anything, any status, except already closed', T.canCloseCase(fc('ZZ9', 1), codes, { isAdmin: true })
     && T.canCloseCase({ kind: 'service', status: 'new' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'sent' }, codes, { isAdmin: true })
     && T.canCloseCase({ status: 'completed' }, codes, { isAdmin: true }) && T.canCloseCase({ status: 'lost' }, codes, { isAdmin: true })

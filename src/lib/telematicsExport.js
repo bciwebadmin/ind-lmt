@@ -1,7 +1,7 @@
 // Fault Codes / Service Due → Excel or CSV (Erin, Nov 20). Pure — tested in
 // scripts/test-helpers.mjs; App.jsx only turns the result into a file.
 // Rows are positional: `headers` and every row have the same length.
-import { caseCustomerName, CASE_TABS, caseTab, caseStatusLabel, caseKind, caseLevel, codeLevelLabel, winTier, sortCases, sortFaultCases } from './telematics.js';
+import { caseCustomerName, serviceContactFor, CASE_TABS, caseTab, caseStatusLabel, caseKind, caseLevel, codeLevelLabel, winTier, sortCases, sortFaultCases } from './telematics.js';
 
 const iso = (v) => (v ? String(v) : '');
 // "2026-11-20 10:05" in Indianapolis time — readable in Excel and stable in tests.
@@ -39,6 +39,8 @@ const COMMON_START = [
   ['Owner account', (c) => (c.customer && c.customer.ownerAccount) || ''],
   ['Owner contact', (c) => (c.customer && c.customer.ownerContact) || ''],
   ['Owner email', (c) => (c.customer && c.customer.ownerEmail) || ''],
+  ['Service contact', (c, x) => (serviceContactFor(c, x.contacts) || {}).name || ''],
+  ['Service contact phone', (c, x) => (serviceContactFor(c, x.contacts) || {}).phone || ''],
   ['Model', (c) => c.model || ''],
   ['Serial', (c) => c.serial || ''],
   ['Hours', (c) => (c.hours != null ? c.hours : '')],
@@ -85,11 +87,11 @@ export function exportColumns(kind) {
 }
 
 // → { headers, rows } for one board's cases, in the board's order.
-export function caseExportTable(cases = [], kind = 'fault', { codesById = {}, userName = () => '', caseUrl = null } = {}) {
+export function caseExportTable(cases = [], kind = 'fault', { codesById = {}, userName = () => '', caseUrl = null, contacts = {} } = {}) {
   const cols = exportColumns(kind);
   const mine = cases.filter(c => caseKind(c) === kind);
   const ordered = kind === 'service' ? sortCases(mine) : sortFaultCases(mine, codesById);
-  const ctx = { codesById, userName, caseUrl };
+  const ctx = { codesById, userName, caseUrl, contacts };
   return { headers: cols.map(c => c[0]), rows: ordered.map(c => cols.map(([, f]) => { const v = f(c, ctx); return v == null ? '' : v; })) };
 }
 

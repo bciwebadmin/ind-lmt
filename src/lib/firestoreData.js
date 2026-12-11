@@ -256,6 +256,19 @@ export async function updateTelematicsCase(id, patch = {}, { event = null, note 
   await updateDoc(doc(db, 'telematicsCases', id), data);
 }
 
+// telematicsContacts/{key} — service contacts, one per machine (serial).
+export function subscribeToTelematicsContacts(callback, onError) {
+  return onSnapshot(collection(db, 'telematicsContacts'),
+    (snap) => callback(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+    (err) => { console.warn('subscribeToTelematicsContacts error:', err.code || err); if (onError) onError(err); });
+}
+export async function saveTelematicsContact(key, data) {
+  await setDoc(doc(db, 'telematicsContacts', key), data);
+}
+export async function deleteTelematicsContact(key) {
+  await deleteDoc(doc(db, 'telematicsContacts', key));
+}
+
 // telematicsConfig/settings — destinations. May not exist yet (null).
 export function subscribeToTelematicsConfig(callback, onError) {
   return onSnapshot(doc(db, 'telematicsConfig', 'settings'),

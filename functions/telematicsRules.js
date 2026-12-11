@@ -58,6 +58,10 @@ function handoffError(c) {
 // have no Customer section — only Owner account / Owner contact — so fall
 // back to those. KEEP IN STEP with functions/telematicsRules.js (a test
 // compares them).
+// Copy of serviceContactKey in src/lib/telematics.js (drift test).
+function serviceContactKey(serial) {
+  return String(serial || '').toUpperCase().replace(/\s+/g, '').replace(/\//g, '_').slice(0, 60);
+}
 function caseCustomerName(c) {
   const k = (c && c.customer) || {};
   return String(k.name || k.ownerAccount || k.ownerContact || '').trim();
@@ -75,4 +79,4 @@ function handoffSubject(c) {
     .filter(Boolean).join(' — ').slice(0, 180);
 }
 
-module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject, caseCustomerName };
+module.exports = { WIN_TIERS, isEmail, resolveRecipients, mapsUrl, assetUrl, canUseTelematics, handoffError, handoffSubject, caseCustomerName, serviceContactKey };
