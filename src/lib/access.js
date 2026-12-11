@@ -17,8 +17,10 @@ export const TELEMATICS_DASHBOARD_VIEW = 'telematics-dashboard';
 // The board split in two (Nov 19, Erin): TELEMATICS_BOARD_VIEW is "Fault
 // Codes" (the original board, so old links still work); this is "Service Due".
 export const TELEMATICS_SERVICE_VIEW = 'telematics-service';
+// Exports (Dec 11): build any export of cases, service contacts or the Code List.
+export const TELEMATICS_EXPORTS_VIEW = 'telematics-exports';
 // Every Telematics view.
-export const TELEMATICS_VIEWS = [TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW];
+export const TELEMATICS_VIEWS = [TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_EXPORTS_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW];
 // Where a telematics-only user lands: Carter lives on the board (Tanner).
 export const TELEMATICS_DEFAULT_VIEW = TELEMATICS_BOARD_VIEW;
 // Shown to an account with neither switch on.

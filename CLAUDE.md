@@ -797,6 +797,19 @@ tiers, destinations, hand-off emails (done)** · **3. email intake (done)** ·
   reminder emails (`serviceContactOf`). Rules: telematics users read/write;
   fields hasOnly serial/name/phone/model/customerName/updatedAt/updatedBy,
   `serial == key`, `updatedBy == auth.uid`. Needs a rules deploy.
+- **Exports tab** (Erin, Dec 11; `TELEMATICS_EXPORTS_VIEW`, menu "Exports",
+  all telematics users): build any export in one page — **what** (cases,
+  service contacts, Code List), **which cases** (board, status, code level,
+  branch, a date field + quick ranges or from/to in Indy days, sent-to
+  destination, has a service contact, search), **columns** (presets
+  Everything / Call list / Outcomes / Machines, or tick by group; none =
+  all), **Excel or CSV** (Excel can split into a sheet per board / status /
+  branch, "All" first), live row count and a 10-row preview. Logic is pure:
+  `buildReport` / `filterReportCases` / `REPORT_COLUMNS` / `reportRange` in
+  src/lib/telematicsExport.js (tested). Columns come out in picker order,
+  rows newest first by the chosen date. Choices (not dates or search) are
+  remembered per browser in localStorage `lmt.exportBuilder`. The board's
+  Export menu stays for quick exports.
 - **Matching** — a `sent` Field/Shop case completes when a work order on its
   serial was **opened on or after the Indy day it was sent** (WIP has dates
   only). Earliest wins. `kind` (M* shop, T* field) and the M1–M6 branch are

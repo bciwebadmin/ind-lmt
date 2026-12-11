@@ -35,14 +35,14 @@ import {
 } from './lib/firestoreData';
 import {
   hasLeadAccess, hasTelematicsAccess, canOpenView, defaultViewFor, accessLabel, ACCESS_PRESETS,
-  TELEMATICS_CODES_VIEW, TELEMATICS_BOARD_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, NO_ACCESS_VIEW,
+  TELEMATICS_CODES_VIEW, TELEMATICS_BOARD_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_EXPORTS_VIEW, NO_ACCESS_VIEW,
   TELEMATICS_SERVICE_VIEW,
   WORKSPACES, WORKSPACE_PICKER_VIEW, workspaceOfView, workspacesFor, workspaceHomeView, landingView
 } from './lib/access';
 import {
   CODE_LEVELS, codeLevelLabel, reviewPatch, newCodeDoc, isValidCode, normalizeCode,
   codeMatchesFilter, codeMatchesQuery, codeCounts, sortCodes, classifyCode,
-  CASE_TABS, caseTab, caseStatusLabel, caseCounts, sortCases, caseMatchesQuery,
+  CASE_TABS, CASE_STATUSES, caseTab, caseStatusLabel, caseCounts, sortCases, caseMatchesQuery,
   CASE_KINDS, caseKind, serviceLabel, lostReasonsFor, caseRaisedAt,
   caseLevel, canCloseCase, caseCustomerName, serviceContactKey, cleanServiceContact, serviceContactFor, serviceContactExportTable, sortFaultCases, CALL_RESULTS, callEntry, callCount, cleanCodeDoc,
   REPEAT_DEFAULTS, repeatSettings,
@@ -60,7 +60,8 @@ import {
 } from './lib/telematicsStats';
 import { setErrorContext } from './lib/errorReporter';
 import { passwordProblem, newPasswordProblem, changePasswordError } from './lib/password';
-import { caseExportTable, caseExportSheets, exportFileName } from './lib/telematicsExport';
+import { caseExportTable, caseExportSheets, exportFileName, REPORT_DATASETS, REPORT_COLUMNS, REPORT_GROUPS, REPORT_PRESETS, REPORT_DATE_FIELDS, REPORT_SPLITS,
+  DEFAULT_REPORT_FILTERS, reportRange, buildReport, reportFileName } from './lib/telematicsExport';
 import { PAGE_SIZE_OPTIONS, DEFAULT_PAGE_SIZE, clampPageSize, pageCount, clampPage, pageOf, pageContaining } from './lib/paging';
 
 import {
@@ -1081,7 +1082,7 @@ export default function BobcatIndyCRM() {
     try {
       const requested = new URLSearchParams(window.location.search).get('view');
       const valid = [HOME_VIEW, 'todo', ...STAGE_VIEWS, 'submittals', 'requests', 'finance', 'trade-ins', 'add', 'reports', 'users', 'settings',
-        TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, WORKSPACE_PICKER_VIEW];
+        TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_EXPORTS_VIEW, WORKSPACE_PICKER_VIEW];
       // ?case=<id> (bump emails, step 4) opens the board.
       if (new URLSearchParams(window.location.search).get('case')) return TELEMATICS_BOARD_VIEW;
       if (requested && valid.includes(requested)) return requested;
@@ -3048,6 +3049,10 @@ export default function BobcatIndyCRM() {
               <TelematicsDashboardView cases={telematicsCases} error={telematicsCasesError}
                 codesById={telematicsCodesById} branches={config.branches || []}/>
             )}
+            {view === TELEMATICS_EXPORTS_VIEW && telematicsAccess && (
+              <TelematicsExportsView cases={telematicsCases} error={telematicsCasesError} contacts={telematicsContactsByKey} contactList={telematicsContacts}
+                codes={telematicsCodes || []} codesById={telematicsCodesById} users={users} branches={config.branches || []} destinations={telematicsDestinations}/>
+            )}
             {view === TELEMATICS_SETTINGS_VIEW && telematicsAccess && (
               <TelematicsSettingsView
                 settings={telematicsSettings} error={telematicsSettingsError} isAdmin={currentUser.role === 'admin'}
@@ -3512,6 +3517,7 @@ function Sidebar({ view, setView, stageCounts = {}, backOfficeCounts = {}, user,
       { id: TELEMATICS_BOARD_VIEW, label: 'Fault Codes', icon: Activity, badge: telematicsNewByKind.fault, badgeAccent: telematicsNewByKind.fault > 0 },
       { id: TELEMATICS_SERVICE_VIEW, label: 'Service Due', icon: Wrench, badge: telematicsNewByKind.service, badgeAccent: telematicsNewByKind.service > 0 },
       { id: TELEMATICS_DASHBOARD_VIEW, label: 'Reports', icon: BarChart3 },
+      { id: TELEMATICS_EXPORTS_VIEW, label: 'Exports', icon: Download },
       { id: TELEMATICS_CODES_VIEW, label: 'Code List', icon: ClipboardList },
       { id: TELEMATICS_SETTINGS_VIEW, label: 'Telematics Settings', icon: SettingsIcon }
     ] },
@@ -3789,6 +3795,7 @@ function TopBar({ view, leads, stageLeads = {}, config, currentUser, onSignOut, 
     [TELEMATICS_SERVICE_VIEW]: 'Service Due',
     [TELEMATICS_SETTINGS_VIEW]: 'Telematics Settings',
     [TELEMATICS_DASHBOARD_VIEW]: 'Telematics Report',
+    [TELEMATICS_EXPORTS_VIEW]: 'Exports',
     [WORKSPACE_PICKER_VIEW]: 'Where to?',
     [NO_ACCESS_VIEW]: 'No access yet'
   };
@@ -3848,6 +3855,7 @@ function TopBar({ view, leads, stageLeads = {}, config, currentUser, onSignOut, 
               {view === TELEMATICS_SERVICE_VIEW && 'Machines coming due for scheduled service — book it or sell the parts'}
               {view === TELEMATICS_SETTINGS_VIEW && 'Who a win is emailed to, for each place Carter can send it'}
               {view === TELEMATICS_DASHBOARD_VIEW && 'Win rate, response times, machines and codes'}
+              {view === TELEMATICS_EXPORTS_VIEW && 'Build an Excel or CSV export of cases, service contacts or the Code List'}
             </div>
           </div>
         </div>
@@ -6361,6 +6369,230 @@ function downloadCaseExport({ kind, scope, format, cases, codesById, users, cont
     XLSX.utils.book_append_sheet(wb, ws, sh.name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   }
   XLSX.writeFile(wb, file);
+}
+
+/* ===================== TELEMATICS → EXPORTS (Dec 11) =====================
+   Build any export in one place: what (cases / service contacts / Code List),
+   which cases (board, status, level, branch, dates, where it was sent,
+   service contact, search), which columns (presets or pick), and Excel or
+   CSV. The logic is buildReport in src/lib/telematicsExport.js. The last
+   choices are remembered in this browser (localStorage, best effort). */
+const EXPORT_PREFS_KEY = 'lmt.exportBuilder';
+const EXPORT_RANGES = [['all', 'All time'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['month', 'This month'], ['last-month', 'Last month'], ['year', 'This year']];
+function TelematicsExportsView({ cases, error, contacts = {}, contactList = [], codes = [], codesById = {}, users = [], branches = [], destinations = [] }) {
+  const saved = useMemo(() => { try { return JSON.parse(localStorage.getItem(EXPORT_PREFS_KEY) || 'null') || {}; } catch { return {}; } }, []);
+  const [dataset, setDataset] = useState(saved.dataset || 'cases');
+  const [filters, setFilters] = useState(() => ({ ...DEFAULT_REPORT_FILTERS, ...(saved.filters || {}), from: '', to: '', q: '' }));
+  const [range, setRange] = useState('all');
+  const [columns, setColumns] = useState(() => (Array.isArray(saved.columns) && saved.columns.length ? saved.columns : REPORT_PRESETS[0].columns));
+  const [split, setSplit] = useState(saved.split || 'none');
+  const [format, setFormat] = useState(saved.format || 'xlsx');
+  useEffect(() => {
+    try { localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify({ dataset, filters: { ...filters, from: '', to: '', q: '' }, columns, split, format })); } catch { /* private window etc. */ }
+  }, [dataset, filters, columns, split, format]);
+  const set = (k, v) => setFilters(f => ({ ...f, [k]: v }));
+  const toggleIn = (k, v) => setFilters(f => ({ ...f, [k]: f[k].includes(v) ? f[k].filter(x => x !== v) : [...f[k], v] }));
+  const pickRange = (id) => { setRange(id); const r = reportRange(id); setFilters(f => ({ ...f, from: r.from, to: r.to })); };
+  const names = useMemo(() => Object.fromEntries((users || []).map(u => [u.id, u.name || u.email || ''])), [users]);
+  const report = useMemo(() => buildReport({
+    dataset, cases: cases || [], filters, columns, split: format === 'csv' ? 'none' : split, codesById, contacts, contactList, codes,
+    userName: (id) => names[id] || '',
+    caseUrl: (id) => { try { const u = new URL(window.location.origin); u.searchParams.set('case', id); return u.toString(); } catch { return ''; } }
+  }), [dataset, cases, filters, columns, split, format, codesById, contacts, contactList, codes, names]);
+  const preview = report.sheets[0];
+  const download = () => {
+    const file = reportFileName(dataset, format);
+    if (format === 'csv') { downloadTable(preview, file, 'csv'); return; }
+    const wb = XLSX.utils.book_new();
+    for (const sh of report.sheets) {
+      const ws = XLSX.utils.aoa_to_sheet([sh.headers, ...sh.rows]);
+      ws['!cols'] = sh.headers.map(h => ({ wch: Math.min(40, Math.max(12, h.length + 2)) }));
+      XLSX.utils.book_append_sheet(wb, ws, String(sh.name).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet');
+    }
+    XLSX.writeFile(wb, file);
+  };
+  const destNames = [...new Set([...(destinations || []).map(d => d && d.name), ...(cases || []).map(c => c && c.outcome && c.outcome.result === 'won' && c.outcome.destinationName)].filter(Boolean))].sort();
+  const chip = (on) => `px-3 py-1.5 rounded-full text-xs font-semibold border ${on ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'}`;
+  const card = 'bg-white border border-stone-200 rounded-lg p-4 space-y-3';
+  const h = (n, t) => <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2"><span className="w-5 h-5 rounded-full bg-stone-900 text-white text-[11px] flex items-center justify-center">{n}</span>{t}</h3>;
+  const label = 'block text-[11px] uppercase tracking-widest font-semibold text-stone-500 mb-1.5';
+  const isCases = dataset === 'cases';
+  const faultIncluded = !filters.kinds.length || filters.kinds.includes('fault');
+
+  if (error) return <div className="text-sm text-rose-700">The cases couldn’t be loaded{error === 'permission-denied' ? ' (permission denied)' : ''}.</div>;
+  if (cases === null) return <div className="text-sm text-stone-500 py-8">Loading…</div>;
+
+  return (
+    <div className="grid lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] gap-4 items-start">
+      <div className="space-y-4">
+        <section className={card}>
+          {h(1, 'What to export')}
+          <div className="space-y-1.5" role="radiogroup" aria-label="What to export">
+            {REPORT_DATASETS.map(d => (
+              <label key={d.id} className={`flex items-start gap-2.5 p-2.5 rounded-md border cursor-pointer ${dataset === d.id ? 'border-brand-500 bg-brand-50' : 'border-stone-200 hover:bg-stone-50'}`}>
+                <input type="radio" name="export-dataset" checked={dataset === d.id} onChange={() => setDataset(d.id)} className="mt-0.5 accent-brand-500"/>
+                <span><span className="text-sm font-semibold text-stone-900">{d.label}</span><span className="block text-xs text-stone-500">{d.hint}</span></span>
+              </label>
+            ))}
+          </div>
+        </section>
+
+        {isCases && (
+          <section className={card}>
+            {h(2, 'Which cases')}
+            <div>
+              <span className={label}>Board</span>
+              <div className="flex flex-wrap gap-1.5">
+                {[['fault', 'Fault Codes'], ['service', 'Service Due']].map(([id, l]) => (
+                  <button key={id} type="button" aria-pressed={filters.kinds.includes(id)} onClick={() => toggleIn('kinds', id)} className={chip(filters.kinds.includes(id))}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <span className={label}>Status <span className="normal-case tracking-normal font-normal">(none picked = all)</span></span>
+              <div className="flex flex-wrap gap-1.5">
+                {CASE_STATUSES.map(s => (
+                  <button key={s.id} type="button" aria-pressed={filters.statuses.includes(s.id)} onClick={() => toggleIn('statuses', s.id)} className={chip(filters.statuses.includes(s.id))}>{s.label}</button>
+                ))}
+              </div>
+            </div>
+            {faultIncluded && (
+              <div>
+                <span className={label}>Code level <span className="normal-case tracking-normal font-normal">(Fault Codes)</span></span>
+                <div className="flex flex-wrap gap-1.5">
+                  {CODE_LEVELS.map(l => (
+                    <button key={l.id} type="button" aria-pressed={filters.levels.includes(l.id)} onClick={() => toggleIn('levels', l.id)} className={chip(filters.levels.includes(l.id))}>{l.label}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {branches.length > 0 && (
+              <div>
+                <span className={label}>Branch</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {branches.map(b => (
+                    <button key={b} type="button" aria-pressed={filters.branches.includes(b)} onClick={() => toggleIn('branches', b)} className={chip(filters.branches.includes(b))}>{b}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div>
+              <span className={label}>Dates</span>
+              <select value={filters.dateField} onChange={e => set('dateField', e.target.value)} aria-label="Which date"
+                className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm bg-white mb-2">
+                {REPORT_DATE_FIELDS.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
+              </select>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {EXPORT_RANGES.map(([id, l]) => <button key={id} type="button" aria-pressed={range === id} onClick={() => pickRange(id)} className={chip(range === id)}>{l}</button>)}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-xs text-stone-600">From<input type="date" value={filters.from} onChange={e => { setRange('custom'); set('from', e.target.value); }}
+                  className="mt-0.5 w-full px-2 py-1.5 border border-stone-200 rounded-md text-sm bg-white"/></label>
+                <label className="text-xs text-stone-600">To<input type="date" value={filters.to} onChange={e => { setRange('custom'); set('to', e.target.value); }}
+                  className="mt-0.5 w-full px-2 py-1.5 border border-stone-200 rounded-md text-sm bg-white"/></label>
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <label className="text-xs text-stone-600">Sent to
+                <select value={filters.destination} onChange={e => set('destination', e.target.value)}
+                  className="mt-0.5 w-full px-2 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
+                  <option value="">Anywhere / not sent</option>
+                  {destNames.map(n => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-stone-600">Service contact
+                <select value={filters.contact} onChange={e => set('contact', e.target.value)}
+                  className="mt-0.5 w-full px-2 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
+                  <option value="any">Any</option><option value="yes">Has one</option><option value="no">Doesn’t have one</option>
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs text-stone-600">Search
+              <input value={filters.q} onChange={e => set('q', e.target.value)} placeholder="Customer, serial, model, code, contact…"
+                className="mt-0.5 w-full px-3 py-2 border border-stone-200 rounded-md text-sm bg-white"/>
+            </label>
+            <button type="button" onClick={() => { setFilters({ ...DEFAULT_REPORT_FILTERS }); setRange('all'); }} className="text-xs font-semibold text-stone-600 hover:text-stone-900">Clear filters</button>
+          </section>
+        )}
+
+        {isCases && (
+          <section className={card}>
+            {h(3, 'Columns')}
+            <div className="flex flex-wrap gap-1.5">
+              {REPORT_PRESETS.map(p => {
+                const on = p.columns.length === columns.length && p.columns.every(id => columns.includes(id));
+                return <button key={p.id} type="button" aria-pressed={on} onClick={() => setColumns(p.columns)} className={chip(on)}>{p.label}</button>;
+              })}
+              <button type="button" onClick={() => setColumns([])} className="px-3 py-1.5 text-xs font-semibold text-stone-600 hover:text-stone-900">None</button>
+            </div>
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              {REPORT_GROUPS.map(g => {
+                const cols = REPORT_COLUMNS.filter(c => c.group === g);
+                const all = cols.every(c => columns.includes(c.id));
+                return (
+                  <div key={g}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-stone-700">{g}</span>
+                      <button type="button" onClick={() => setColumns(cs => all ? cs.filter(id => !cols.some(c => c.id === id)) : [...new Set([...cs, ...cols.map(c => c.id)])])}
+                        className="text-[11px] font-semibold text-brand-700 hover:underline">{all ? 'None' : 'All'}</button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 mt-1">
+                      {cols.map(c => (
+                        <label key={c.id} className="flex items-center gap-1.5 text-xs text-stone-700">
+                          <input type="checkbox" checked={columns.includes(c.id)} className="accent-brand-500"
+                            onChange={() => setColumns(cs => cs.includes(c.id) ? cs.filter(x => x !== c.id) : [...cs, c.id])}/>
+                          {c.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {!columns.length && <div className="text-xs text-amber-700">No columns picked — the export will include all of them.</div>}
+          </section>
+        )}
+      </div>
+
+      <div className="space-y-4 lg:sticky lg:top-4">
+        <section className={card}>
+          {h(isCases ? 4 : 2, 'Download')}
+          <div className="flex flex-wrap items-center gap-2">
+            {[['xlsx', 'Excel'], ['csv', 'CSV']].map(([id, l]) => <button key={id} type="button" aria-pressed={format === id} onClick={() => setFormat(id)} className={chip(format === id)}>{l}</button>)}
+            {isCases && format === 'xlsx' && (
+              <select value={split} onChange={e => setSplit(e.target.value)} aria-label="Sheets" className="px-3 py-1.5 border border-stone-200 rounded-full text-xs font-semibold bg-white">
+                {REPORT_SPLITS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-sm text-stone-700"><span className="font-bold text-stone-900 text-lg">{report.count.toLocaleString()}</span> row{report.count === 1 ? '' : 's'}
+              {isCases && format === 'xlsx' && report.sheets.length > 1 ? <span className="text-stone-500"> · {report.sheets.length} sheets</span> : ''}
+              <span className="text-stone-500"> · {preview.headers.length} columns</span></div>
+            <button type="button" onClick={download} disabled={!report.count}
+              className="px-4 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-semibold rounded-md flex items-center gap-1.5">
+              <Download size={15}/> Download {format === 'csv' ? 'CSV' : 'Excel'}
+            </button>
+          </div>
+        </section>
+        <section className="bg-white border border-stone-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-stone-100 text-xs font-semibold text-stone-600">Preview — first {Math.min(10, preview.rows.length)} of {preview.rows.length.toLocaleString()}</div>
+          {preview.rows.length ? (
+            <div className="overflow-x-auto">
+              <table className="text-xs whitespace-nowrap">
+                <thead className="bg-stone-50 text-stone-500"><tr>{preview.headers.map(x => <th key={x} className="text-left px-3 py-2 font-semibold">{x}</th>)}</tr></thead>
+                <tbody>
+                  {preview.rows.slice(0, 10).map((r, i) => (
+                    <tr key={i} className={i % 2 ? 'bg-stone-50' : 'bg-white'}>{r.map((v, j) => <td key={j} className="px-3 py-1.5 text-stone-800 max-w-[260px] truncate">{String(v)}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <div className="px-4 py-8 text-sm text-stone-500 text-center">Nothing matches these choices.</div>}
+        </section>
+      </div>
+    </div>
+  );
 }
 
 function CaseExportMenu({ kind, viewCases, viewLabel, allCases, codesById, users, contacts = {}, contactList = [], everyCase = [] }) {

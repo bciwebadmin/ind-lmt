@@ -1454,6 +1454,46 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
   check('app: a lead saved as New is not opened (its rep processes it on first open)', (app.match(/setSelectedLead\(lead && lead\.status === NEW_STATUS \? null : lead\)/g) || []).length === 2);
 }
 
+/* ---------- Exports tab (Dec 11) ---------- */
+{
+  const X = await import('../src/lib/telematicsExport.js');
+  const A = await import('../src/lib/access.js');
+  const ids = new Set(X.REPORT_COLUMNS.map(c => c.id));
+  check('exports: column ids unique, every preset column exists, every column grouped', ids.size === X.REPORT_COLUMNS.length
+    && X.REPORT_PRESETS.every(p => p.columns.every(id => ids.has(id))) && X.REPORT_COLUMNS.every(c => X.REPORT_GROUPS.includes(c.group)));
+  const cs = [
+    { id: 'a', kind: 'fault', status: 'new', serial: 'S1', branch: 'Indy', fault: { code: 'C1', startAt: '2026-12-10T15:00:00Z' }, createdAt: '2026-12-10T15:05:00Z', customer: { name: 'Acme' } },
+    { id: 'b', kind: 'fault', status: 'sent', serial: 'S2', branch: 'Columbus', fault: { code: 'C2', startAt: '2026-11-01T15:00:00Z' }, createdAt: '2026-11-01T15:00:00Z',
+      outcome: { result: 'won', tier: 'shop', destinationName: 'Columbus Shop', sentAt: '2026-11-02T15:00:00Z' }, customer: { ownerAccount: 'Owner B' } },
+    { id: 'c', kind: 'service', status: 'lost', serial: 'S3', branch: 'Indy', service: { interval: 500, dueAt: '2026-12-01T15:00:00Z' }, createdAt: '2026-12-01T15:00:00Z',
+      outcome: { result: 'lost', at: '2026-12-05T15:00:00Z' }, customer: { name: 'Cee' } }
+  ];
+  const codesById = { C1: { level: 'critical' }, C2: { level: 'noncritical' } };
+  const contacts = { S2: { name: 'Mo', phone: '317-555-0101' } };
+  const f = (x) => X.filterReportCases(cs, x, { codesById, contacts }).map(c => c.id).join();
+  check('exports: filters — board, status, level, branch', f({ kinds: ['service'] }) === 'c' && f({ statuses: ['sent', 'lost'] }) === 'b,c'
+    && f({ levels: ['critical'] }) === 'a,c' && f({ branches: ['Indy'] }) === 'a,c' && f({}) === 'a,b,c');
+  check('exports: filters — dates by field, destination, contact, search', f({ from: '2026-12-01', to: '2026-12-31' }) === 'a,c' && f({ dateField: 'sent', from: '2026-11-01' }) === 'b'
+    && f({ dateField: 'closed', from: '2026-12-05', to: '2026-12-05' }) === 'c' && f({ destination: 'Columbus Shop' }) === 'b' && f({ contact: 'yes' }) === 'b' && f({ contact: 'no' }) === 'a,c'
+    && f({ q: 'mo 0101' }) === 'b' && f({ q: 'owner b' }) === 'b');
+  const now = new Date('2026-12-11T17:00:00Z');
+  check('exports: quick date ranges (Indy days)', JSON.stringify(X.reportRange('7d', now)) === '{"from":"2026-12-05","to":"2026-12-11"}'
+    && JSON.stringify(X.reportRange('last-month', now)) === '{"from":"2026-11-01","to":"2026-11-30"}' && JSON.stringify(X.reportRange('year', now)) === '{"from":"2026-01-01","to":"2026-12-11"}'
+    && JSON.stringify(X.reportRange('last-month', new Date('2026-01-15T17:00:00Z'))) === '{"from":"2025-12-01","to":"2025-12-31"}' && X.reportRange('all', now).from === '');
+  const r = X.buildReport({ cases: cs, columns: ['board', 'customer', 'service-contact', 'serial'], filters: {}, codesById, contacts });
+  check('exports: picked columns in picker order, newest first', JSON.stringify(r.sheets[0].headers) === '["Board","Customer","Service contact","Serial"]'
+    && r.sheets[0].rows.map(x => x[3]).join() === 'S1,S3,S2' && r.sheets[0].rows[2][2] === 'Mo' && r.sheets[0].rows[2][1] === 'Owner B' && r.count === 3);
+  const sp = X.buildReport({ cases: cs, columns: ['serial'], split: 'branch' });
+  check('exports: split into sheets (All first)', sp.sheets.map(s => `${s.name}:${s.rows.length}`).join() === 'All:3,Columbus:1,Indy:2');
+  check('exports: no columns picked = every column', X.buildReport({ cases: cs, columns: [] }).sheets[0].headers.length === X.REPORT_COLUMNS.length);
+  check('exports: service contacts and Code List datasets', X.buildReport({ dataset: 'contacts', cases: cs, contactList: [{ id: 'S2', serial: 'S2', name: 'Mo', phone: '1' }] }).count === 1
+    && JSON.stringify(X.buildReport({ dataset: 'codes', codes: [{ code: 'B2', summary: 'x', level: 'ignore', seenCount: 4 }, { code: 'A1', summary: 'y' }] }).sheets[0].rows.map(x => x[0] + x[2])) === '["A1Critical","B2Ignore"]');
+  check('exports: file names', X.reportFileName('cases', 'xlsx', now) === 'ind-cases-2026-12-11.xlsx' && X.reportFileName('contacts', 'csv', now) === 'ind-service-contacts-2026-12-11.csv');
+  check('exports: a Telematics view for telematics users', A.TELEMATICS_VIEWS.includes(A.TELEMATICS_EXPORTS_VIEW) && A.workspaceOfView(A.TELEMATICS_EXPORTS_VIEW) === 'telematics'
+    && A.canOpenView(A.TELEMATICS_EXPORTS_VIEW, { role: 'user', leadAccess: false, telematicsAccess: true }, []) && !A.canOpenView(A.TELEMATICS_EXPORTS_VIEW, { role: 'user' }, []));
+  check('app: Exports in the Customer Asset Management menu', /\{ id: TELEMATICS_EXPORTS_VIEW, label: 'Exports', icon: Download \}/.test(app) && /<TelematicsExportsView /.test(app));
+}
+
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
