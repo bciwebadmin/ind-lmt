@@ -30,7 +30,7 @@ import {
   subscribeToHealth, subscribeToIncidents, setIncidentMuted,
   subscribeToTelematicsCodes, saveTelematicsCode, seedTelematicsCodes,
   subscribeToTelematicsCases, addTelematicsCase, updateTelematicsCase, deleteTelematicsCases,
-  subscribeToTelematicsContacts, saveTelematicsContact, deleteTelematicsContact,
+  subscribeToTelematicsContacts, saveTelematicsContact, deleteTelematicsContact, subscribeToZipGeo,
   subscribeToTelematicsConfig, saveTelematicsConfig, subscribeToTelematicsWipStatus, getTelematicsWipLatest
 } from './lib/firestoreData';
 import {
@@ -60,6 +60,7 @@ import {
 } from './lib/telematicsStats';
 import { setErrorContext } from './lib/errorReporter';
 import { passwordProblem, newPasswordProblem, changePasswordError } from './lib/password';
+import { MAP_STEPS, MAP_TEMPS, mapPoints, missingZips, markerRadius, machinePoints } from './lib/customerMap';
 import { caseExportTable, caseExportSheets, exportFileName, REPORT_DATASETS, REPORT_COLUMNS, REPORT_GROUPS, REPORT_PRESETS, REPORT_DATE_FIELDS, REPORT_SPLITS,
   DEFAULT_REPORT_FILTERS, reportRange, buildReport, reportFileName } from './lib/telematicsExport';
 import { PAGE_SIZE_OPTIONS, DEFAULT_PAGE_SIZE, clampPageSize, pageCount, clampPage, pageOf, pageContaining } from './lib/paging';
@@ -70,7 +71,7 @@ import {
   reassignUserLeadsViaFunction, restoreLoaLeadsForUserViaFunction,
   adminResetUserPasswordViaFunction, changeOwnPassword,
   sendImportSummaryEmailViaFunction,
-  sendTelematicsHandoffViaFunction,
+  sendTelematicsHandoffViaFunction, geocodeZipsViaFunction,
   sendSalesRequestEmailViaFunction,
   sendRecordEmailViaFunction,
   runHealthCheckNowViaFunction
@@ -155,6 +156,8 @@ const DEFAULT_CONFIG = {
 // reps get the read-only Routing Logic Overview instead of the editor, so anyone
 // can answer "where do our leads go?" without being able to change it.
 const ADMIN_ONLY_VIEWS = ['reports', 'users', 'settings'];
+// Customer Map (client, Dec 17) — a Lead Management view.
+const CUSTOMER_MAP_VIEW = 'customer-map';
 
 // The four step dashboards plus the picker in front of them. Every signed-in
 // user can open all five; what they SEE inside is narrowed by
@@ -1082,7 +1085,7 @@ export default function BobcatIndyCRM() {
     try {
       const requested = new URLSearchParams(window.location.search).get('view');
       const valid = [HOME_VIEW, 'todo', ...STAGE_VIEWS, 'submittals', 'requests', 'finance', 'trade-ins', 'add', 'reports', 'users', 'settings',
-        TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_EXPORTS_VIEW, WORKSPACE_PICKER_VIEW];
+        TELEMATICS_BOARD_VIEW, TELEMATICS_SERVICE_VIEW, TELEMATICS_CODES_VIEW, TELEMATICS_SETTINGS_VIEW, TELEMATICS_DASHBOARD_VIEW, TELEMATICS_EXPORTS_VIEW, WORKSPACE_PICKER_VIEW, CUSTOMER_MAP_VIEW];
       // ?case=<id> (bump emails, step 4) opens the board.
       if (new URLSearchParams(window.location.search).get('case')) return TELEMATICS_BOARD_VIEW;
       if (requested && valid.includes(requested)) return requested;
@@ -1567,6 +1570,14 @@ export default function BobcatIndyCRM() {
     return { leads: leadsForSearch, ...visibleRecords };
   }, [currentUser, leads, stageLeads, visibleArchivedLeads, visibleRecords]);
   const searchLeadIds = useMemo(() => new Set(searchScope.leads.map(l => l.id)), [searchScope]);
+  // Customer Map (Dec 17): where each ZIP is. Only loaded once the map is opened.
+  const [zipGeo, setZipGeo] = useState(null);
+  useEffect(() => {
+    if (view !== CUSTOMER_MAP_VIEW || zipGeo !== null || !currentUserId) return;
+    return subscribeToZipGeo(setZipGeo);
+  }, [view, currentUserId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const mapLeads = useMemo(() => searchScope.leads.filter(l => l.status !== JUNK_STATUS), [searchScope]);
+  const mapMachines = useMemo(() => (telematicsAccess ? machinePoints(telematicsCases || [], caseCustomerName) : null), [telematicsAccess, telematicsCases]);
 
   const stepLabelOf = (lead) => {
     if (isLeadArchived(lead, new Date(), config)) return 'Archived';
@@ -2888,6 +2899,14 @@ export default function BobcatIndyCRM() {
             {/* The list stays mounted while a lead page is open, so Back returns
                 to it with its filters, tab and scroll intact. */}
             <div className={selectedLead ? 'hidden' : undefined}>
+            {view === CUSTOMER_MAP_VIEW && (
+              <CustomerMapView leads={mapLeads} zipGeo={zipGeo} config={configWithUsers} isAdmin={currentUser.role === 'admin'}
+                hidden={!!selectedLead}
+                stepOf={(l) => stepLabelOf(l)} tempOf={(l) => leadTemperature(l)}
+                onOpenLead={(l) => setSelectedLead(l)}
+                machines={mapMachines}
+                onOpenCase={(id) => { goTo(TELEMATICS_BOARD_VIEW); setSelectedCaseId(id); }}/>
+            )}
             {view === HOME_VIEW && (
               <StageHomeView
                 stageLeads={stageLeads}
@@ -3520,6 +3539,7 @@ function Sidebar({ view, setView, stageCounts = {}, backOfficeCounts = {}, user,
       { id: 'requests',  label: 'Sales Requests',     icon: Send,          badge: backOfficeCounts.requests },
       { id: 'submittals', label: 'Sales Submittals',  icon: ClipboardList, badge: backOfficeCounts.submittals },
       ...PIPELINE_STAGES.filter(s => s.id === STAGE_COMPLETED).map(s => ({ id: s.view, label: s.label, icon: STAGE_ICONS[s.id], badge: stageCounts[s.id] })),
+      { id: CUSTOMER_MAP_VIEW, label: 'Customer Map', icon: MapPin },
       ...(FINANCE_ENABLED ? [{ id: 'finance', label: 'Finance', icon: Briefcase, badge: backOfficeCounts.finance }] : [])
     ] },
     // A separate module (CLAUDE.md → "Telematics"); only shown to people with
@@ -3807,6 +3827,7 @@ function TopBar({ view, leads, stageLeads = {}, config, currentUser, onSignOut, 
     [TELEMATICS_SETTINGS_VIEW]: 'Telematics Settings',
     [TELEMATICS_DASHBOARD_VIEW]: 'Telematics Report',
     [TELEMATICS_EXPORTS_VIEW]: 'Exports',
+    [CUSTOMER_MAP_VIEW]: 'Customer Map',
     [WORKSPACE_PICKER_VIEW]: 'Where to?',
     [NO_ACCESS_VIEW]: 'No access yet'
   };
@@ -3867,6 +3888,7 @@ function TopBar({ view, leads, stageLeads = {}, config, currentUser, onSignOut, 
               {view === TELEMATICS_SETTINGS_VIEW && 'Who a win is emailed to, for each place Carter can send it'}
               {view === TELEMATICS_DASHBOARD_VIEW && 'Win rate, response times, machines and codes'}
               {view === TELEMATICS_EXPORTS_VIEW && 'Build an Excel or CSV export of cases, service contacts or the Code List'}
+              {view === CUSTOMER_MAP_VIEW && 'Every customer in Lead Management, placed by ZIP code'}
             </div>
           </div>
         </div>
@@ -6380,6 +6402,223 @@ function downloadCaseExport({ kind, scope, format, cases, codesById, users, cont
     XLSX.utils.book_append_sheet(wb, ws, sh.name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   }
   XLSX.writeFile(wb, file);
+}
+
+/* ===================== CUSTOMER MAP (client, Dec 17) =====================
+   Every customer this person can see in Lead Management, on a map. Leads are
+   placed by ZIP (zipGeo, filled by the geocodeZips function the first time a
+   ZIP is seen) — one marker per ZIP, sized by count, coloured by stage or
+   temperature. Click a marker for its customers; click a name to open the
+   lead. People with Customer Asset Management access can also show machines
+   (from the Bobcat emails' coordinates). Leaflet + OpenStreetMap tiles,
+   loaded only when the map is opened. Logic: src/lib/customerMap.js. */
+const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, stepOf, tempOf, onOpenLead, machines = null, onOpenCase }) {
+  const el = useRef(null);
+  const mapRef = useRef(null);
+  const layerRef = useRef(null);
+  const machineLayerRef = useRef(null);
+  const LRef = useRef(null);
+  const fitted = useRef(false);
+  const cb = useRef({});
+  cb.current = { onOpenLead, onOpenCase, leads };
+  const [ready, setReady] = useState(false);
+  const [loadErr, setLoadErr] = useState('');
+  const [f, setF] = useState({ steps: [], branches: [], reps: [], temps: [], q: '' });
+  const [colorBy, setColorBy] = useState('step');
+  const [showMachines, setShowMachines] = useState(false);
+  const [locating, setLocating] = useState({ state: 'idle', note: '' });
+  const toggle = (k, v) => setF(x => ({ ...x, [k]: x[k].includes(v) ? x[k].filter(y => y !== v) : [...x[k], v] }));
+  const userName = useMemo(() => Object.fromEntries((config.users || []).map(u => [u.id, u.name])), [config.users]);
+  const geo = zipGeo || {};
+  const result = useMemo(() => mapPoints(leads, geo, f, { stepOf, tempOf, colorBy }), [leads, zipGeo, f, colorBy]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const missing = useMemo(() => (zipGeo ? missingZips(leads, zipGeo) : []), [leads, zipGeo]);
+  const noZipLeads = useMemo(() => leads.filter(l => !String(l.zip || '').replace(/\D/g, '').slice(0, 5).match(/^\d{5}$/)), [leads]);
+
+  // Load Leaflet and make the map once.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const mod = await import('leaflet');
+        await import('leaflet/dist/leaflet.css');
+        if (cancelled || !el.current || mapRef.current) return;
+        const L = mod.default || mod;
+        LRef.current = L;
+        const map = L.map(el.current, { scrollWheelZoom: true, zoomControl: true }).setView([39.77, -86.16], 8);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+        layerRef.current = L.layerGroup().addTo(map);
+        machineLayerRef.current = L.layerGroup();
+        map.on('popupopen', (e) => {
+          const node = e.popup.getElement();
+          if (!node) return;
+          node.querySelectorAll('[data-lead]').forEach(b => b.addEventListener('click', () => {
+            const lead = cb.current.leads.find(l => l.id === b.getAttribute('data-lead'));
+            if (lead) cb.current.onOpenLead(lead);
+          }));
+          node.querySelectorAll('[data-case]').forEach(b => b.addEventListener('click', () => cb.current.onOpenCase && cb.current.onOpenCase(b.getAttribute('data-case'))));
+        });
+        mapRef.current = map;
+        setReady(true);
+      } catch (e) {
+        console.error('[customer-map] could not load the map', e);
+        setLoadErr('The map couldn’t load. Check your connection and reload.');
+      }
+    })();
+    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } };
+  }, []);
+
+  // A map drawn while hidden (a lead page open on top) needs re-measuring.
+  useEffect(() => { if (!hidden && mapRef.current) setTimeout(() => mapRef.current && mapRef.current.invalidateSize(), 50); }, [hidden]);
+
+  // Draw the lead markers.
+  useEffect(() => {
+    const L = LRef.current, layer = layerRef.current, map = mapRef.current;
+    if (!ready || !L || !layer || !map) return;
+    layer.clearLayers();
+    for (const p of result.points) {
+      const n = p.leads.length;
+      const list = p.leads.slice().sort((a, b) => String(a.customerName || a.companyName || '').localeCompare(String(b.customerName || b.companyName || ''))).slice(0, 12);
+      const html = `<div style="min-width:220px;max-width:280px;font-family:inherit">
+        <div style="font-weight:700;font-size:13px;color:#1c1917">${escHtml(p.zip)}${p.place ? ` · ${escHtml(p.place)}` : ''}</div>
+        <div style="font-size:12px;color:#57534e;margin-bottom:6px">${n} customer${n === 1 ? '' : 's'}</div>
+        ${list.map(l => `<button type="button" data-lead="${escHtml(l.id)}" style="display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #f5f5f4;padding:5px 0;cursor:pointer">
+          <span style="font-weight:600;color:#b42200;font-size:13px">${escHtml(l.customerName || l.companyName || 'No name')}</span>
+          <span style="display:block;font-size:11px;color:#78716c">${escHtml([stepOf(l), tempOf(l), userName[l.assignedTo] && l.assignedTo !== 'u_1' ? userName[l.assignedTo] : 'Unassigned'].filter(Boolean).join(' · '))}</span>
+        </button>`).join('')}
+        ${n > list.length ? `<div style="font-size:11px;color:#78716c;padding-top:4px">+ ${n - list.length} more — search for ${escHtml(p.zip)} to list them</div>` : ''}
+      </div>`;
+      L.circleMarker([p.lat, p.lng], { radius: markerRadius(n), color: '#ffffff', weight: 2, fillColor: p.color, fillOpacity: 0.85 })
+        .bindTooltip(`${p.zip}: ${n} customer${n === 1 ? '' : 's'}`)
+        .bindPopup(html)
+        .addTo(layer);
+    }
+    if (!fitted.current && result.points.length) {
+      fitted.current = true;
+      map.fitBounds(L.latLngBounds(result.points.map(p => [p.lat, p.lng])).pad(0.15), { maxZoom: 11 });
+    }
+  }, [ready, result]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Machines layer (Customer Asset Management).
+  useEffect(() => {
+    const L = LRef.current, layer = machineLayerRef.current, map = mapRef.current;
+    if (!ready || !L || !layer || !map) return;
+    layer.clearLayers();
+    if (showMachines && machines) {
+      for (const m of machines) {
+        L.circleMarker([m.lat, m.lng], { radius: 5, color: '#1c1917', weight: 2, fillColor: '#fde047', fillOpacity: 1 })
+          .bindTooltip(`${m.customer || 'Machine'} · ${m.model} ${m.serial}`)
+          .bindPopup(`<div style="font-size:13px"><b>${escHtml(m.customer || 'Customer')}</b><div style="font-size:12px;color:#57534e">${escHtml(m.model)} · ${escHtml(m.serial)}</div>
+            <button type="button" data-case="${escHtml(m.caseId)}" style="margin-top:6px;background:none;border:0;padding:0;color:#b42200;font-weight:600;cursor:pointer">Open its latest case</button></div>`)
+          .addTo(layer);
+      }
+      layer.addTo(map);
+    } else if (map.hasLayer(layer)) map.removeLayer(layer);
+  }, [ready, showMachines, machines]);
+
+  // Place ZIPs the map hasn't seen yet (60 at a time, once per visit).
+  const asked = useRef(new Set());
+  useEffect(() => {
+    if (!zipGeo || locating.state === 'busy' || locating.state === 'stopped') return;
+    const todo = missing.filter(z => !asked.current.has(z)).slice(0, 60);
+    if (!todo.length) { if (locating.state === 'busy') setLocating({ state: 'idle', note: '' }); return; }
+    todo.forEach(z => asked.current.add(z));
+    setLocating({ state: 'busy', note: `Placing ${missing.length} new ZIP${missing.length === 1 ? '' : 's'} on the map…` });
+    geocodeZipsViaFunction(todo).then(r => {
+      if (r && r.reason === 'no-key') setLocating({ state: 'stopped', note: 'New ZIPs can’t be placed: the Google Maps key isn’t set up (GOOGLE_MAPS_KEY).' });
+      else if (r && r.reason === 'key-denied') setLocating({ state: 'stopped', note: 'New ZIPs can’t be placed: Google refused the Maps key — the Geocoding API must be enabled for it.' });
+      else if (r && r.ok === false) setLocating({ state: 'stopped', note: 'Some ZIPs couldn’t be placed right now. Reload to try again.' });
+      else setLocating({ state: 'idle', note: '' });
+    });
+  }, [zipGeo, missing]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const chip = (on) => `px-3 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 ${on ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'}`;
+  const reps = (config.users || []).filter(u => !u.isSystem).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const legend = colorBy === 'temp' ? MAP_TEMPS.map(x => ({ id: x.label || x.id, color: x.color })) : MAP_STEPS;
+  const filtered = f.steps.length || f.branches.length || f.reps.length || f.temps.length || f.q;
+
+  return (
+    <div className="space-y-3">
+      <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-2">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Stage">
+          {MAP_STEPS.map(s => (
+            <button key={s.id} type="button" aria-pressed={f.steps.includes(s.id)} onClick={() => toggle('steps', s.id)} className={chip(f.steps.includes(s.id))}>
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color }} aria-hidden="true"/>{s.id}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <input value={f.q} onChange={e => setF(x => ({ ...x, q: e.target.value }))} placeholder="Search customer, company, ZIP…" aria-label="Search the map"
+            className="flex-1 min-w-[180px] px-3 py-1.5 border border-stone-200 rounded-md text-sm"/>
+          {(config.branches || []).length > 1 && (
+            <select value={f.branches[0] || ''} onChange={e => setF(x => ({ ...x, branches: e.target.value ? [e.target.value] : [] }))} aria-label="Branch"
+              className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
+              <option value="">All branches</option>
+              {config.branches.map(b => <option key={b} value={b}>{b}</option>)}
+            </select>
+          )}
+          {isAdmin && (
+            <select value={f.reps[0] || ''} onChange={e => setF(x => ({ ...x, reps: e.target.value ? [e.target.value] : [] }))} aria-label="Rep"
+              className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
+              <option value="">All reps</option>
+              <option value="u_1">Unassigned</option>
+              {reps.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+          )}
+          <select value={f.temps.length ? f.temps[0] || 'none' : ''} onChange={e => setF(x => ({ ...x, temps: e.target.value === '' ? [] : [e.target.value === 'none' ? '' : e.target.value] }))} aria-label="Temperature"
+            className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
+            <option value="">Any temperature</option><option>Hot</option><option>Warm</option><option>Cold</option><option value="none">Not set</option>
+          </select>
+          <div className="flex rounded-md border border-stone-200 overflow-hidden text-xs font-semibold" role="group" aria-label="Colour by">
+            {[['step', 'Colour: stage'], ['temp', 'Colour: temperature']].map(([id, l]) => (
+              <button key={id} type="button" aria-pressed={colorBy === id} onClick={() => setColorBy(id)}
+                className={`px-2.5 py-1.5 ${colorBy === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 hover:bg-stone-50'}`}>{l}</button>
+            ))}
+          </div>
+          {machines && (
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+              <input type="checkbox" checked={showMachines} onChange={e => setShowMachines(e.target.checked)} className="accent-brand-500"/>
+              Machines ({machines.length})
+            </label>
+          )}
+          {filtered && <button type="button" onClick={() => setF({ steps: [], branches: [], reps: [], temps: [], q: '' })} className="text-xs font-semibold text-stone-600 hover:text-stone-900">Clear</button>}
+        </div>
+      </div>
+
+      <div className="text-sm text-stone-700 flex flex-wrap gap-x-4 gap-y-1">
+        <span><b className="text-stone-900">{result.shown.toLocaleString()}</b> of {result.total.toLocaleString()} customer{result.total === 1 ? '' : 's'} on the map · {result.points.length} ZIP{result.points.length === 1 ? '' : 's'}</span>
+        {result.noZip > 0 && <span className="text-amber-800">{result.noZip} with no ZIP</span>}
+        {result.unplaced > 0 && <span className="text-stone-500">{result.unplaced} in ZIPs not placed yet</span>}
+        {locating.note && <span className={locating.state === 'stopped' ? 'text-rose-700' : 'text-stone-500'}>{locating.note}</span>}
+      </div>
+
+      <div className="relative">
+        <div ref={el} className="h-[65vh] min-h-[380px] w-full rounded-lg border border-stone-200 bg-stone-100 z-0" role="region" aria-label="Customer map"/>
+        {!ready && !loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-stone-500">Loading the map…</div>}
+        {loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-rose-700 px-6 text-center">{loadErr}</div>}
+        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-stone-200 rounded-md px-2.5 py-2 text-[11px] text-stone-700 space-y-1 shadow-sm">
+          {legend.map(x => <div key={x.id} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: x.color }}/>{x.id}</div>)}
+          {showMachines && machines && <div className="flex items-center gap-1.5 pt-1 border-t border-stone-100"><span className="w-2.5 h-2.5 rounded-full border-2 border-stone-900 bg-yellow-300"/>Machine</div>}
+          <div className="text-stone-500 pt-1 border-t border-stone-100">Bigger = more customers</div>
+        </div>
+      </div>
+
+      {noZipLeads.length > 0 && (
+        <details className="bg-white border border-stone-200 rounded-lg">
+          <summary className="px-4 py-2.5 text-sm font-semibold text-stone-700 cursor-pointer">{noZipLeads.length} customer{noZipLeads.length === 1 ? '' : 's'} with no ZIP — add one to put them on the map</summary>
+          <div className="px-4 pb-3 flex flex-wrap gap-1.5">
+            {noZipLeads.slice(0, 200).map(l => (
+              <button key={l.id} type="button" onClick={() => onOpenLead(l)} className="text-xs px-2 py-1 rounded border border-stone-200 hover:border-brand-500 text-stone-700">
+                {l.customerName || l.companyName || 'No name'}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
 }
 
 /* ===================== TELEMATICS → EXPORTS (Dec 11) =====================

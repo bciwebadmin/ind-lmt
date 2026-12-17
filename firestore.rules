@@ -181,6 +181,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    /* ===================== CUSTOMER MAP ===================== */
+    // zipGeo/{zip}: where a ZIP is on the map, written only by the geocodeZips
+    // function. No customer data — just the ZIP's centre point.
+    match /zipGeo/{zip} {
+      allow read:  if isSignedIn();
+      allow write: if false;
+    }
+
     /* ===================== CONFIG ===================== */
     // Statuses, branches, scoring, lead routing and notification recipients all
     // live here. Readable by everyone signed in (the app cannot render without

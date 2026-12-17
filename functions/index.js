@@ -2774,6 +2774,59 @@ function buildRecordEmailHtml({ kind, spec, rec, lead, rep, leadUrl, summary }) 
 </html>`;
 }
 
+/* ===================== CUSTOMER MAP: ZIP → MAP POINT (Dec 17) =====================
+   Leads carry a ZIP, not a street address. The Customer Map asks for the ZIPs
+   it can't place yet; each is looked up once with the Geocoding API
+   (GOOGLE_MAPS_KEY) and kept in zipGeo/{zip} { lat, lng, place, status, at }
+   for everyone. "none" = Google has no such ZIP (not asked again). No key →
+   nothing is stored and the map says so. Signed-in lead users only. */
+async function geocodeZip(zip, key) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?components=${encodeURIComponent(`postal_code:${zip}|country:US`)}&key=${encodeURIComponent(key)}`, { signal: ctl.signal });
+    const j = await r.json();
+    if (j.status === 'OK' && Array.isArray(j.results) && j.results[0] && j.results[0].geometry && j.results[0].geometry.location) {
+      const g = j.results[0];
+      return { status: 'ok', lat: Number(g.geometry.location.lat), lng: Number(g.geometry.location.lng), place: String(g.formatted_address || '').replace(/,?\s*USA$/, '').slice(0, 120) };
+    }
+    if (j.status === 'ZERO_RESULTS') return { status: 'none' };
+    console.warn(`[customer-map] geocoding ${zip} answered ${j.status}${j.error_message ? `: ${j.error_message}` : ''}`);
+    return { status: 'error', error: String(j.status || 'unknown') };
+  } catch (err) {
+    return { status: 'error', error: 'request-failed' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+exports.geocodeZips = onCall(
+  { secrets: [GOOGLE_MAPS_KEY], region: 'us-south1', timeoutSeconds: 120 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'You must be signed in.');
+    const me = await db.collection('users').doc(uid).get();
+    const u = me.exists ? me.data() : {};
+    if (me.exists && u.role !== 'admin' && u.leadAccess === false) throw new HttpsError('permission-denied', 'Lead Management access is needed.');
+    let key = '';
+    try { key = (GOOGLE_MAPS_KEY.value() || '').trim(); } catch { /* not set */ }
+    if (key.length <= 10) return { ok: false, reason: 'no-key', done: 0 };
+    const zips = [...new Set((Array.isArray(request.data && request.data.zips) ? request.data.zips : [])
+      .map(z => String(z || '').replace(/\D/g, '').slice(0, 5)).filter(z => z.length === 5))].slice(0, 60);
+    let done = 0, failed = 0;
+    for (const zip of zips) {
+      const ref = db.collection('zipGeo').doc(zip);
+      const have = await ref.get();
+      if (have.exists && ['ok', 'none'].includes(have.data().status)) continue;
+      const g = await geocodeZip(zip, key);
+      if (g.status === 'error') { failed++; if (g.error === 'REQUEST_DENIED') return { ok: false, reason: 'key-denied', done, failed }; continue; }
+      await ref.set({ ...g, zip, at: new Date().toISOString() });
+      done++;
+    }
+    return { ok: true, done, failed };
+  }
+);
+
 exports.sendWelcomeEmail = onCall(
   {
     secrets: [RESEND_API_KEY],

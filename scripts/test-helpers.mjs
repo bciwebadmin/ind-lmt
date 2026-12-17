@@ -1508,6 +1508,40 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
   check('app: Exports in the Customer Asset Management menu', /\{ id: TELEMATICS_EXPORTS_VIEW, label: 'Exports', icon: Download \}/.test(app) && /<TelematicsExportsView /.test(app));
 }
 
+/* ---------- Customer Map (Dec 17) ---------- */
+{
+  const M = await import('../src/lib/customerMap.js');
+  check('map: ZIPs normalised', M.normalizeZip(' 46201-1234 ') === '46201' && M.normalizeZip('4620') === '' && M.normalizeZip(null) === '');
+  const leads = [
+    { id: 'a', customerName: 'Acme', zip: '46201', status: 'New', branch: 'Indy', assignedTo: 'r1' },
+    { id: 'b', customerName: 'Beta', zip: '46201-0001', status: 'Working', branch: 'Indy', assignedTo: 'r2' },
+    { id: 'c', customerName: 'Cee', zip: '47401', status: 'Working', branch: 'Ellettsville', assignedTo: 'r1' },
+    { id: 'd', customerName: 'Dee', zip: '', status: 'New' },
+    { id: 'e', customerName: 'Eee', zip: '99999', status: 'New' },
+    { id: 'f', customerName: 'Eff', zip: '46077', status: 'New' }
+  ];
+  const zg = { 46201: { status: 'ok', lat: 39.77, lng: -86.11, place: 'Indianapolis, IN 46201' }, 47401: { status: 'ok', lat: 39.14, lng: -86.5 }, 99999: { status: 'none' } };
+  const stepOf = (l) => (l.status === 'New' ? 'New' : 'Working');
+  check('map: ZIPs still to place (unknown ones are not asked again)', M.missingZips(leads, zg).join() === '46077');
+  const r = M.mapPoints(leads, zg, {}, { stepOf });
+  check('map: one marker per ZIP, biggest first; no-ZIP and unplaced counted', r.points.map(p => `${p.zip}:${p.leads.length}`).join() === '46201:2,47401:1'
+    && r.noZip === 1 && r.unplaced === 2 && r.shown === 3 && r.total === 6, JSON.stringify(r.points.map(p => p.zip)));
+  check('map: filters — stage, branch, rep, search', M.mapPoints(leads, zg, { steps: ['Working'] }, { stepOf }).shown === 2
+    && M.mapPoints(leads, zg, { branches: ['Ellettsville'] }, { stepOf }).points[0].zip === '47401'
+    && M.mapPoints(leads, zg, { reps: ['r2'] }, { stepOf }).points[0].leads[0].id === 'b' && M.mapPoints(leads, zg, { q: 'acme' }, { stepOf }).shown === 1);
+  check('map: marker colour follows its most common stage, or temperature', M.mapPoints([leads[2]], zg, {}, { stepOf }).points[0].color === M.MAP_STEPS.find(s => s.id === 'Working').color
+    && M.mapPoints([leads[2]], zg, {}, { stepOf, tempOf: () => 'Hot', colorBy: 'temp' }).points[0].color === '#e11d48');
+  check('map: every stage label the app uses has a colour', ['New', 'Working', 'Pending Deals', 'Prospect', 'Wanted', 'Completed Deals', 'Archived'].every(s => M.MAP_STEPS.some(x => x.id === s)));
+  check('map: marker size grows and is capped', M.markerRadius(1) === 6 && M.markerRadius(5) > M.markerRadius(2) && M.markerRadius(10000) === 28);
+  const mp = M.machinePoints([{ id: 'x1', serial: 'S1', location: { lat: 40.1, lng: -86.2 }, createdAt: '2026-12-01' }, { id: 'x2', serial: 'S1', location: { lat: 40.1, lng: -86.2 }, createdAt: '2026-12-05' },
+    { id: 'x3', serial: 'S2', location: {} }, { id: 'x4', serial: 'S3', location: { lat: 0, lng: 0 } }], () => 'Cust');
+  check('map: machines — one per serial, newest case, real coordinates only', mp.length === 1 && mp[0].caseId === 'x2' && mp[0].customer === 'Cust');
+  const fn = readFileSync(join(root, 'functions/index.js'), 'utf8'), rules = readFileSync(join(root, 'firestore.rules'), 'utf8'), sr = readFileSync(join(root, 'functions/selfRepairRules.js'), 'utf8');
+  check('map: geocodeZips — us-south1 callable with the Maps key, in PROBES; zipGeo function-written', /exports\.geocodeZips = onCall\(\s*\{ secrets: \[GOOGLE_MAPS_KEY\], region: 'us-south1'/.test(fn)
+    && /name: 'geocodeZips', region: 'us-south1', kind: 'callable'/.test(sr) && /match \/zipGeo\/\{zip\} \{\s*allow read:  if isSignedIn\(\);\s*allow write: if false;/.test(rules));
+  check('app: Customer Map in the Lead Management menu', /\{ id: CUSTOMER_MAP_VIEW, label: 'Customer Map', icon: MapPin \}/.test(app) && /<CustomerMapView /.test(app) && /import\('leaflet'\)/.test(app));
+}
+
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

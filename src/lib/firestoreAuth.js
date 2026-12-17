@@ -242,3 +242,16 @@ export async function runHealthCheckNowViaFunction() {
   const res = await fn({});
   return res?.data || {};
 }
+
+// Customer Map (Dec 17): look up map points for ZIPs not yet in zipGeo.
+// → { ok, done, failed, reason? } — reason 'no-key' / 'key-denied' / 'error'.
+export async function geocodeZipsViaFunction(zips) {
+  try {
+    const fn = httpsCallable(fns, 'geocodeZips', { timeout: 130000 });
+    const res = await fn({ zips });
+    return res?.data || { ok: false, reason: 'error' };
+  } catch (e) {
+    console.warn('[customer-map] geocodeZips failed:', e && e.code ? e.code : e);
+    return { ok: false, reason: 'error' };
+  }
+}

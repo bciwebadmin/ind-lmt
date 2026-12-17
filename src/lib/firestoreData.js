@@ -256,6 +256,14 @@ export async function updateTelematicsCase(id, patch = {}, { event = null, note 
   await updateDoc(doc(db, 'telematicsCases', id), data);
 }
 
+// zipGeo/{zip} — where each ZIP sits on the Customer Map (written by the
+// geocodeZips function). → { zip: { status, lat, lng, place } }.
+export function subscribeToZipGeo(callback) {
+  return onSnapshot(collection(db, 'zipGeo'),
+    (snap) => callback(Object.fromEntries(snap.docs.map(d => [d.id, d.data()]))),
+    (err) => { console.warn('subscribeToZipGeo error:', err.code || err); callback({}); });
+}
+
 // telematicsContacts/{key} — service contacts, one per machine (serial).
 export function subscribeToTelematicsContacts(callback, onError) {
   return onSnapshot(collection(db, 'telematicsContacts'),

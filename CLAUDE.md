@@ -404,6 +404,23 @@ The lead page is full width (no `max-w-6xl`).
 
 ## Navigation
 
+**Customer Map** (client, Dec 17; view `customer-map`, Lead Management menu
+under Completed Deals; `CustomerMapView`, logic in src/lib/customerMap.js):
+every customer the viewer can open (`searchScope.leads`, junk removed —
+admins all incl. archived, reps their own) on a Leaflet map with
+OpenStreetMap tiles (Leaflet is an npm dependency, loaded only on this view).
+Leads have a ZIP, not an address, so each sits at its ZIP's centre: one
+circle per ZIP, sized by count (`markerRadius`), coloured by the most common
+stage or by temperature; popup lists up to 12 customers, a name opens the
+lead. Filters: stage chips, branch, rep (admins), temperature, search.
+Shows "N with no ZIP" (listed under the map to fix) and "in ZIPs not placed
+yet". ZIP points: `zipGeo/{zip}` { status ok|none, lat, lng, place }, written
+only by the `geocodeZips` callable (us-south1, GOOGLE_MAPS_KEY, Geocoding
+API, ≤60 ZIPs a call, in PROBES); the map asks for missing ZIPs itself.
+`no-key` / `key-denied` show a note on the map. Users with Customer Asset
+Management access can toggle **Machines** (case coordinates from Bobcat's
+emails, newest case per serial; popup opens the case).
+
 **Dashboards (Nov 2026).** The left menu shows one dashboard at a time —
 **Lead Management** (Follow Ups, Dashboard, the six lead tabs, Trade-Ins,
 Sales Requests, Sales Submittals, Reports — Back Office was folded in on
