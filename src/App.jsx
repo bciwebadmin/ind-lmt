@@ -8,7 +8,7 @@ import {
 } from 'recharts';
 import {
   Search, Plus, Upload, Users as UsersIcon, Settings as SettingsIcon,
-  Filter, X, Download, Trash2, Mail, Phone, MapPin, Building, Building2,
+  Filter, X, Download, Trash2, Mail, Phone, MapPin, Navigation, Building, Building2,
   Calendar, User, ChevronDown, FileText, LayoutGrid, AlertCircle,
   CheckCircle2, Clock, Tag, MessageSquare, ArrowUpDown, MoreHorizontal,
   Edit3, Send, RefreshCw, LogOut, Shield, KeyRound, UserPlus, Check,
@@ -6418,22 +6418,28 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
   const mapRef = useRef(null);
   const layerRef = useRef(null);
   const machineLayerRef = useRef(null);
+  const markersRef = useRef({});
   const LRef = useRef(null);
+  const listRef = useRef(null);
   const fitted = useRef(false);
   const cb = useRef({});
-  cb.current = { onOpenLead, onOpenCase, leads };
   const [ready, setReady] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const [f, setF] = useState({ steps: [], branches: [], reps: [], temps: [], q: '' });
   const [colorBy, setColorBy] = useState('step');
   const [showMachines, setShowMachines] = useState(false);
+  const [selectedZip, setSelectedZip] = useState('');
+  const [limit, setLimit] = useState(60);
   const [locating, setLocating] = useState({ state: 'idle', note: '' });
-  const toggle = (k, v) => setF(x => ({ ...x, [k]: x[k].includes(v) ? x[k].filter(y => y !== v) : [...x[k], v] }));
+  cb.current = { onOpenCase, select: (z) => setSelectedZip(z) };
   const userName = useMemo(() => Object.fromEntries((config.users || []).map(u => [u.id, u.name])), [config.users]);
   const geo = zipGeo || {};
   const result = useMemo(() => mapPoints(leads, geo, f, { stepOf, tempOf, colorBy }), [leads, zipGeo, f, colorBy]);   // eslint-disable-line react-hooks/exhaustive-deps
   const missing = useMemo(() => (zipGeo ? missingZips(leads, zipGeo) : []), [leads, zipGeo]);
-  const noZipLeads = useMemo(() => leads.filter(l => !String(l.zip || '').replace(/\D/g, '').slice(0, 5).match(/^\d{5}$/)), [leads]);
+  const noZipLeads = useMemo(() => leads.filter(l => !/^\d{5}/.test(String(l.zip || '').replace(/\D/g, ''))), [leads]);
+  const stepColor = (l) => (MAP_STEPS.find(s => s.id === stepOf(l)) || MAP_STEPS[0]).color;
+  useEffect(() => { setLimit(60); }, [f, selectedZip]);
+  useEffect(() => { if (selectedZip && !result.points.some(p => p.zip === selectedZip)) setSelectedZip(''); }, [result, selectedZip]);
 
   // Load Leaflet and make the map once.
   useEffect(() => {
@@ -6446,19 +6452,16 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
         const L = mod.default || mod;
         LRef.current = L;
         const map = L.map(el.current, { scrollWheelZoom: true, zoomControl: true }).setView([39.77, -86.16], 8);
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        // CARTO "Voyager" — a clean, Google-like base map over OpenStreetMap data.
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+          maxZoom: 19, subdomains: 'abcd',
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
         }).addTo(map);
         layerRef.current = L.layerGroup().addTo(map);
         machineLayerRef.current = L.layerGroup();
         map.on('popupopen', (e) => {
           const node = e.popup.getElement();
-          if (!node) return;
-          node.querySelectorAll('[data-lead]').forEach(b => b.addEventListener('click', () => {
-            const lead = cb.current.leads.find(l => l.id === b.getAttribute('data-lead'));
-            if (lead) cb.current.onOpenLead(lead);
-          }));
-          node.querySelectorAll('[data-case]').forEach(b => b.addEventListener('click', () => cb.current.onOpenCase && cb.current.onOpenCase(b.getAttribute('data-case'))));
+          if (node) node.querySelectorAll('[data-case]').forEach(b => b.addEventListener('click', () => cb.current.onOpenCase && cb.current.onOpenCase(b.getAttribute('data-case'))));
         });
         mapRef.current = map;
         setReady(true);
@@ -6470,36 +6473,37 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
     return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } };
   }, []);
 
-  // A map drawn while hidden (a lead page open on top) needs re-measuring.
   useEffect(() => { if (!hidden && mapRef.current) setTimeout(() => mapRef.current && mapRef.current.invalidateSize(), 50); }, [hidden]);
 
-  // Draw the lead markers.
+  // Lead markers: one per ZIP. Clicking one shows that ZIP's customers in the list.
   useEffect(() => {
     const L = LRef.current, layer = layerRef.current, map = mapRef.current;
     if (!ready || !L || !layer || !map) return;
     layer.clearLayers();
+    markersRef.current = {};
     for (const p of result.points) {
       const n = p.leads.length;
-      const list = p.leads.slice().sort((a, b) => String(a.customerName || a.companyName || '').localeCompare(String(b.customerName || b.companyName || ''))).slice(0, 12);
-      const html = `<div style="min-width:220px;max-width:280px;font-family:inherit">
-        <div style="font-weight:700;font-size:13px;color:#1c1917">${escHtml(p.zip)}${p.place ? ` · ${escHtml(p.place)}` : ''}</div>
-        <div style="font-size:12px;color:#57534e;margin-bottom:6px">${n} customer${n === 1 ? '' : 's'}</div>
-        ${list.map(l => `<button type="button" data-lead="${escHtml(l.id)}" style="display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #f5f5f4;padding:5px 0;cursor:pointer">
-          <span style="font-weight:600;color:#b42200;font-size:13px">${escHtml(l.customerName || l.companyName || 'No name')}</span>
-          <span style="display:block;font-size:11px;color:#78716c">${escHtml([stepOf(l), tempOf(l), userName[l.assignedTo] && l.assignedTo !== 'u_1' ? userName[l.assignedTo] : 'Unassigned'].filter(Boolean).join(' · '))}</span>
-        </button>`).join('')}
-        ${n > list.length ? `<div style="font-size:11px;color:#78716c;padding-top:4px">+ ${n - list.length} more — search for ${escHtml(p.zip)} to list them</div>` : ''}
-      </div>`;
-      L.circleMarker([p.lat, p.lng], { radius: markerRadius(n), color: '#ffffff', weight: 2, fillColor: p.color, fillOpacity: 0.85 })
-        .bindTooltip(`${p.zip}: ${n} customer${n === 1 ? '' : 's'}`)
-        .bindPopup(html)
+      const on = p.zip === selectedZip;
+      const m = L.circleMarker([p.lat, p.lng], {
+        radius: markerRadius(n) + (on ? 3 : 0), color: on ? '#1c1917' : '#ffffff', weight: on ? 3 : 2, fillColor: p.color, fillOpacity: 0.9
+      })
+        .bindTooltip(`${p.place || p.zip} · ${n} customer${n === 1 ? '' : 's'}`)
+        .on('click', () => cb.current.select(p.zip))
         .addTo(layer);
+      markersRef.current[p.zip] = m;
     }
     if (!fitted.current && result.points.length) {
       fitted.current = true;
       map.fitBounds(L.latLngBounds(result.points.map(p => [p.lat, p.lng])).pad(0.15), { maxZoom: 11 });
     }
-  }, [ready, result]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, result, selectedZip]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pan to a ZIP picked in the list, and bring the list to the top.
+  useEffect(() => {
+    const p = result.points.find(x => x.zip === selectedZip);
+    if (p && mapRef.current) mapRef.current.panTo([p.lat, p.lng]);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [selectedZip]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Machines layer (Customer Asset Management).
   useEffect(() => {
@@ -6523,7 +6527,7 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
   useEffect(() => {
     if (!zipGeo || locating.state === 'busy' || locating.state === 'stopped') return;
     const todo = missing.filter(z => !asked.current.has(z)).slice(0, 60);
-    if (!todo.length) { if (locating.state === 'busy') setLocating({ state: 'idle', note: '' }); return; }
+    if (!todo.length) return;
     todo.forEach(z => asked.current.add(z));
     setLocating({ state: 'busy', note: `Placing ${missing.length} new ZIP${missing.length === 1 ? '' : 's'} on the map…` });
     geocodeZipsViaFunction(todo).then(r => {
@@ -6534,76 +6538,158 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
     });
   }, [zipGeo, missing]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const chip = (on) => `px-3 py-1.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 ${on ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'}`;
   const reps = (config.users || []).filter(u => !u.isSystem).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const legend = colorBy === 'temp' ? MAP_TEMPS.map(x => ({ id: x.label || x.id, color: x.color })) : MAP_STEPS;
   const filtered = f.steps.length || f.branches.length || f.reps.length || f.temps.length || f.q;
+  const sel = 'w-full px-2.5 py-1.5 border border-stone-200 rounded-md text-sm bg-white';
+  // The list: the picked ZIP, else every ZIP (biggest first), customers A–Z.
+  const groups = (selectedZip ? result.points.filter(p => p.zip === selectedZip) : result.points);
+  let budget = limit;
+  const shownGroups = [];
+  for (const g of groups) {
+    if (budget <= 0) break;
+    const ls = g.leads.slice().sort((a, b) => String(a.customerName || a.companyName || '').localeCompare(String(b.customerName || b.companyName || '')));
+    shownGroups.push({ ...g, leads: ls.slice(0, budget), more: Math.max(0, ls.length - budget) });
+    budget -= ls.length;
+  }
+  const remaining = groups.reduce((n, g) => n + g.leads.length, 0) - Math.min(limit, groups.reduce((n, g) => n + g.leads.length, 0));
+  const dirUrl = (l, g) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent([l.companyName, g.place || g.zip].filter(Boolean).join(', '))}`;
+  const tel = (p) => `tel:${String(p).replace(/[^\d+]/g, '')}`;
 
   return (
     <div className="space-y-3">
-      <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-2">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Stage">
-          {MAP_STEPS.map(s => (
-            <button key={s.id} type="button" aria-pressed={f.steps.includes(s.id)} onClick={() => toggle('steps', s.id)} className={chip(f.steps.includes(s.id))}>
-              <span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color }} aria-hidden="true"/>{s.id}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <input value={f.q} onChange={e => setF(x => ({ ...x, q: e.target.value }))} placeholder="Search customer, company, ZIP…" aria-label="Search the map"
-            className="flex-1 min-w-[180px] px-3 py-1.5 border border-stone-200 rounded-md text-sm"/>
-          {(config.branches || []).length > 1 && (
-            <select value={f.branches[0] || ''} onChange={e => setF(x => ({ ...x, branches: e.target.value ? [e.target.value] : [] }))} aria-label="Branch"
-              className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
-              <option value="">All branches</option>
-              {config.branches.map(b => <option key={b} value={b}>{b}</option>)}
-            </select>
-          )}
-          {isAdmin && (
-            <select value={f.reps[0] || ''} onChange={e => setF(x => ({ ...x, reps: e.target.value ? [e.target.value] : [] }))} aria-label="Rep"
-              className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
-              <option value="">All reps</option>
-              <option value="u_1">Unassigned</option>
-              {reps.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-            </select>
-          )}
-          <select value={f.temps.length ? f.temps[0] || 'none' : ''} onChange={e => setF(x => ({ ...x, temps: e.target.value === '' ? [] : [e.target.value === 'none' ? '' : e.target.value] }))} aria-label="Temperature"
-            className="px-3 py-1.5 border border-stone-200 rounded-md text-sm bg-white">
-            <option value="">Any temperature</option><option>Hot</option><option>Warm</option><option>Cold</option><option value="none">Not set</option>
-          </select>
-          <div className="flex rounded-md border border-stone-200 overflow-hidden text-xs font-semibold" role="group" aria-label="Colour by">
-            {[['step', 'Colour: stage'], ['temp', 'Colour: temperature']].map(([id, l]) => (
-              <button key={id} type="button" aria-pressed={colorBy === id} onClick={() => setColorBy(id)}
-                className={`px-2.5 py-1.5 ${colorBy === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 hover:bg-stone-50'}`}>{l}</button>
-            ))}
+      <section className="bg-white border border-stone-200 rounded-xl overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-stone-200">
+          <h2 className="font-bold text-stone-900">Customer map</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {machines && (
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                <input type="checkbox" checked={showMachines} onChange={e => setShowMachines(e.target.checked)} className="accent-brand-500"/>
+                Machines ({machines.length})
+              </label>
+            )}
+            <div className="flex rounded-full border border-stone-200 overflow-hidden text-xs font-semibold" role="group" aria-label="Colour by">
+              {[['step', 'Stage'], ['temp', 'Temperature']].map(([id, l]) => (
+                <button key={id} type="button" aria-pressed={colorBy === id} onClick={() => setColorBy(id)}
+                  className={`px-2.5 py-1 ${colorBy === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 hover:bg-stone-50'}`}>{l}</button>
+              ))}
+            </div>
+            <span className="text-xs font-semibold text-stone-700 border border-stone-200 rounded-full px-2.5 py-1 bg-stone-50">
+              {result.shown.toLocaleString()} customer{result.shown === 1 ? '' : 's'} · {result.points.length} ZIP{result.points.length === 1 ? '' : 's'}
+            </span>
           </div>
-          {machines && (
-            <label className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
-              <input type="checkbox" checked={showMachines} onChange={e => setShowMachines(e.target.checked)} className="accent-brand-500"/>
-              Machines ({machines.length})
-            </label>
-          )}
-          {filtered && <button type="button" onClick={() => setF({ steps: [], branches: [], reps: [], temps: [], q: '' })} className="text-xs font-semibold text-stone-600 hover:text-stone-900">Clear</button>}
         </div>
-      </div>
 
-      <div className="text-sm text-stone-700 flex flex-wrap gap-x-4 gap-y-1">
-        <span><b className="text-stone-900">{result.shown.toLocaleString()}</b> of {result.total.toLocaleString()} customer{result.total === 1 ? '' : 's'} on the map · {result.points.length} ZIP{result.points.length === 1 ? '' : 's'}</span>
-        {result.noZip > 0 && <span className="text-amber-800">{result.noZip} with no ZIP</span>}
-        {result.unplaced > 0 && <span className="text-stone-500">{result.unplaced} in ZIPs not placed yet</span>}
-        {locating.note && <span className={locating.state === 'stopped' ? 'text-rose-700' : 'text-stone-500'}>{locating.note}</span>}
-      </div>
+        <div className="grid md:grid-cols-[minmax(300px,380px)_1fr]">
+          {/* Map first on a phone, list on the left on a computer. */}
+          <div className="relative order-1 md:order-2 border-b md:border-b-0 md:border-l border-stone-200">
+            <div ref={el} className="h-[48vh] md:h-[70vh] min-h-[320px] w-full bg-stone-100 z-0" role="region" aria-label="Customer map"/>
+            {!ready && !loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-stone-500">Loading the map…</div>}
+            {loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-rose-700 px-6 text-center">{loadErr}</div>}
+            <div className="hidden md:block absolute bottom-3 left-3 z-[400] bg-white/95 border border-stone-200 rounded-md px-2.5 py-2 text-[11px] text-stone-700 space-y-1 shadow-sm">
+              {legend.map(x => <div key={x.id} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: x.color }}/>{x.id}</div>)}
+              {showMachines && machines && <div className="flex items-center gap-1.5 pt-1 border-t border-stone-100"><span className="w-2.5 h-2.5 rounded-full border-2 border-stone-900 bg-yellow-300"/>Machine</div>}
+            </div>
+          </div>
 
-      <div className="relative">
-        <div ref={el} className="h-[65vh] min-h-[380px] w-full rounded-lg border border-stone-200 bg-stone-100 z-0" role="region" aria-label="Customer map"/>
-        {!ready && !loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-stone-500">Loading the map…</div>}
-        {loadErr && <div className="absolute inset-0 flex items-center justify-center text-sm text-rose-700 px-6 text-center">{loadErr}</div>}
-        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 border border-stone-200 rounded-md px-2.5 py-2 text-[11px] text-stone-700 space-y-1 shadow-sm">
-          {legend.map(x => <div key={x.id} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: x.color }}/>{x.id}</div>)}
-          {showMachines && machines && <div className="flex items-center gap-1.5 pt-1 border-t border-stone-100"><span className="w-2.5 h-2.5 rounded-full border-2 border-stone-900 bg-yellow-300"/>Machine</div>}
-          <div className="text-stone-500 pt-1 border-t border-stone-100">Bigger = more customers</div>
+          <div className="order-2 md:order-1 flex flex-col md:h-[70vh] min-h-0">
+            <div className="p-3 space-y-2 border-b border-stone-200">
+              <div className="relative">
+                <MapPin size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400"/>
+                <input value={f.q} onChange={e => setF(x => ({ ...x, q: e.target.value }))} placeholder="Search customer, company, ZIP…" aria-label="Search the map"
+                  className="w-full pl-8 pr-3 py-2 border border-stone-200 rounded-md text-sm"/>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={f.steps[0] || ''} onChange={e => setF(x => ({ ...x, steps: e.target.value ? [e.target.value] : [] }))} aria-label="Stage" className={sel}>
+                  <option value="">All stages</option>
+                  {MAP_STEPS.map(s => <option key={s.id} value={s.id}>{s.id}</option>)}
+                </select>
+                <select value={f.temps.length ? f.temps[0] || 'none' : ''} onChange={e => setF(x => ({ ...x, temps: e.target.value === '' ? [] : [e.target.value === 'none' ? '' : e.target.value] }))} aria-label="Temperature" className={sel}>
+                  <option value="">Any temperature</option><option>Hot</option><option>Warm</option><option>Cold</option><option value="none">Not set</option>
+                </select>
+                {(config.branches || []).length > 1 && (
+                  <select value={f.branches[0] || ''} onChange={e => setF(x => ({ ...x, branches: e.target.value ? [e.target.value] : [] }))} aria-label="Branch" className={sel}>
+                    <option value="">All branches</option>
+                    {config.branches.map(b => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                )}
+                {isAdmin && (
+                  <select value={f.reps[0] || ''} onChange={e => setF(x => ({ ...x, reps: e.target.value ? [e.target.value] : [] }))} aria-label="Rep" className={sel}>
+                    <option value="">All reps</option>
+                    <option value="u_1">Unassigned</option>
+                    {reps.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500">
+                <span>
+                  {result.noZip > 0 && <span className="text-amber-800">{result.noZip} with no ZIP · </span>}
+                  {result.unplaced > 0 && <span>{result.unplaced} not placed yet · </span>}
+                  {locating.note && <span className={locating.state === 'stopped' ? 'text-rose-700' : ''}>{locating.note}</span>}
+                </span>
+                {filtered && <button type="button" onClick={() => setF({ steps: [], branches: [], reps: [], temps: [], q: '' })} className="font-semibold text-stone-600 hover:text-stone-900 shrink-0">Clear filters</button>}
+              </div>
+            </div>
+
+            {selectedZip && (
+              <div className="flex items-center justify-between px-4 py-2 bg-brand-50 border-b border-brand-100 text-xs">
+                <span className="font-semibold text-brand-800">Showing {selectedZip} only</span>
+                <button type="button" onClick={() => setSelectedZip('')} className="font-semibold text-brand-700 hover:underline">Show all</button>
+              </div>
+            )}
+
+            <div ref={listRef} className="flex-1 overflow-y-auto max-h-[60vh] md:max-h-none" aria-label="Customers">
+              {shownGroups.length === 0 && (
+                <div className="px-4 py-10 text-center text-sm text-stone-500">{filtered ? 'No customers match.' : 'No customers on the map yet.'}</div>
+              )}
+              {shownGroups.map(g => (
+                <div key={g.zip}>
+                  <button type="button" onClick={() => setSelectedZip(g.zip === selectedZip ? '' : g.zip)}
+                    className="w-full text-left px-4 py-2.5 bg-stone-50 border-y border-stone-200 hover:bg-stone-100 sticky top-0 z-[1]">
+                    <div className="font-bold text-sm text-stone-900">{g.place || g.zip}</div>
+                    <div className="text-[11px] text-stone-500">{g.zip} · {g.leads.length + g.more} customer{g.leads.length + g.more === 1 ? '' : 's'}</div>
+                  </button>
+                  {g.leads.map(l => (
+                    <div key={l.id} className="px-4 py-3 border-b border-stone-100">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold uppercase tracking-wide" style={{ color: stepColor(l) }}>
+                            {stepOf(l)}{tempOf(l) ? ` · ${tempOf(l)}` : ''}
+                          </div>
+                          <div className="font-semibold text-stone-900 truncate">{l.customerName || l.companyName || 'No name'}</div>
+                          {l.companyName && l.customerName && <div className="text-xs text-stone-600 truncate">{l.companyName}</div>}
+                        </div>
+                        <span className="text-[11px] text-stone-500 border border-stone-200 rounded px-1.5 py-0.5 shrink-0 bg-white">
+                          {l.assignedTo && l.assignedTo !== 'u_1' ? (userName[l.assignedTo] || 'Rep') : 'Unassigned'}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 space-y-0.5 text-xs">
+                        {l.phone && <a href={tel(l.phone)} className="flex items-center gap-1.5 text-brand-700 hover:underline"><Phone size={12} className="text-stone-400"/>{l.phone}</a>}
+                        {l.contactEmail && <a href={`mailto:${l.contactEmail}`} className="flex items-center gap-1.5 text-brand-700 hover:underline truncate"><Mail size={12} className="text-stone-400"/>{l.contactEmail}</a>}
+                        <div className="flex items-center gap-1.5 text-stone-600"><MapPin size={12} className="text-stone-400"/>{[g.place, l.branch].filter(Boolean).join(' · ') || g.zip}</div>
+                      </div>
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" onClick={() => onOpenLead(l)}
+                          className="px-3 py-1.5 rounded-md text-xs font-semibold bg-brand-50 text-brand-700 border border-brand-200 hover:bg-brand-100">Open lead</button>
+                        {l.phone && <a href={tel(l.phone)} className="px-3 py-1.5 rounded-md text-xs font-semibold border border-stone-200 text-stone-700 hover:bg-stone-50 flex items-center gap-1"><Phone size={12}/>Call</a>}
+                        <a href={dirUrl(l, g)} target="_blank" rel="noreferrer"
+                          className="px-3 py-1.5 rounded-md text-xs font-semibold border border-stone-200 text-stone-700 hover:bg-stone-50 flex items-center gap-1"><Navigation size={12}/>Directions</a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {remaining > 0 && (
+                <div className="p-3 text-center">
+                  <button type="button" onClick={() => setLimit(n => n + 60)} className="px-3 py-1.5 rounded-md text-xs font-semibold border border-stone-200 text-stone-700 hover:bg-stone-50">
+                    Show more ({remaining.toLocaleString()} left)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
       {noZipLeads.length > 0 && (
         <details className="bg-white border border-stone-200 rounded-lg">

@@ -420,6 +420,16 @@ API, ≤60 ZIPs a call, in PROBES); the map asks for missing ZIPs itself.
 `no-key` / `key-denied` show a note on the map. Users with Customer Asset
 Management access can toggle **Machines** (case coordinates from Bobcat's
 emails, newest case per serial; popup opens the case).
+**Layout (Erin, Dec 17, like the dealer-availability map):** one card —
+header with a count pill; list on the left (map on top on a phone) with
+search + stage / temperature / branch / rep selects, customers grouped by
+ZIP (sticky "Indianapolis, IN 46201 · 3 customers" headers), each card with
+stage · temperature in its colour, name, company, phone, email, place,
+rep, and **Open lead / Call / Directions** (Google Maps directions to
+company + place). Clicking a dot shows only that ZIP in the list
+("Showing 46201 only · Show all"); clicking a ZIP header selects and pans.
+List shows 60 at a time ("Show more"). Base map: CARTO Voyager tiles over
+OpenStreetMap (attribution kept). Legend hidden on phones.
 
 **Dashboards (Nov 2026).** The left menu shows one dashboard at a time —
 **Lead Management** (Follow Ups, Dashboard, the six lead tabs, Trade-Ins,
