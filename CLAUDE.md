@@ -428,7 +428,9 @@ stage · temperature in its colour, name, company, phone, email, place,
 rep, and **Open lead / Call / Directions** (Google Maps directions to
 company + place). Clicking a dot shows only that ZIP in the list
 ("Showing 46201 only · Show all"); clicking a ZIP header selects and pans.
-List shows 60 at a time ("Show more"). Base map: OpenStreetMap standard
+Hovering a customer card or ZIP header lights up that ZIP's dot (bigger,
+dark ring, on top, label open — `lightUp`) and tints that ZIP's cards; it
+resets on leave. List shows 60 at a time ("Show more"). Base map: OpenStreetMap standard
 tiles (`tile.openstreetmap.org`, attribution required). Not CARTO — its free
 basemaps now answer "API KEY REQUIRED" (seen in production, Dec 17). Legend
 hidden on phones.

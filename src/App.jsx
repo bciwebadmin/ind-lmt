@@ -6429,6 +6429,9 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
   const [colorBy, setColorBy] = useState('step');
   const [showMachines, setShowMachines] = useState(false);
   const [selectedZip, setSelectedZip] = useState('');
+  // Hovering a customer (or a ZIP header) in the list lights up its dot (Erin, Dec 17).
+  const [hoveredZip, setHoveredZip] = useState('');
+  const hoverPrev = useRef('');
   const [limit, setLimit] = useState(60);
   const [locating, setLocating] = useState({ state: 'idle', note: '' });
   cb.current = { onOpenCase, select: (z) => setSelectedZip(z) };
@@ -6485,19 +6488,31 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
     for (const p of result.points) {
       const n = p.leads.length;
       const on = p.zip === selectedZip;
-      const m = L.circleMarker([p.lat, p.lng], {
-        radius: markerRadius(n) + (on ? 3 : 0), color: on ? '#1c1917' : '#ffffff', weight: on ? 3 : 2, fillColor: p.color, fillOpacity: 0.9
-      })
+      const base = { radius: markerRadius(n) + (on ? 3 : 0), color: on ? '#1c1917' : '#ffffff', weight: on ? 3 : 2 };
+      const m = L.circleMarker([p.lat, p.lng], { ...base, fillColor: p.color, fillOpacity: 0.9 })
         .bindTooltip(`${p.place || p.zip} · ${n} customer${n === 1 ? '' : 's'}`)
         .on('click', () => cb.current.select(p.zip))
         .addTo(layer);
-      markersRef.current[p.zip] = m;
+      markersRef.current[p.zip] = { m, base };
     }
+    hoverPrev.current = '';
+    lightUp(hoveredZip);
     if (!fitted.current && result.points.length) {
       fitted.current = true;
       map.fitBounds(L.latLngBounds(result.points.map(p => [p.lat, p.lng])).pad(0.15), { maxZoom: 11 });
     }
   }, [ready, result, selectedZip]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Highlight one ZIP's dot: bigger, dark ring, on top, label showing. The
+  // dot a moment ago goes back to how it was drawn.
+  function lightUp(zip) {
+    const prev = hoverPrev.current && markersRef.current[hoverPrev.current];
+    if (prev) { prev.m.setStyle({ color: prev.base.color, weight: prev.base.weight }); prev.m.setRadius(prev.base.radius); prev.m.closeTooltip(); }
+    const cur = zip && markersRef.current[zip];
+    if (cur) { cur.m.setStyle({ color: '#1c1917', weight: 4 }); cur.m.setRadius(cur.base.radius + 5); cur.m.bringToFront(); cur.m.openTooltip(); }
+    hoverPrev.current = cur ? zip : '';
+  }
+  useEffect(() => { if (ready) lightUp(hoveredZip); }, [hoveredZip, ready]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pan to a ZIP picked in the list, and bring the list to the top.
   useEffect(() => {
@@ -6644,14 +6659,14 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
                 <div className="px-4 py-10 text-center text-sm text-stone-500">{filtered ? 'No customers match.' : 'No customers on the map yet.'}</div>
               )}
               {shownGroups.map(g => (
-                <div key={g.zip}>
+                <div key={g.zip} onMouseEnter={() => setHoveredZip(g.zip)} onMouseLeave={() => setHoveredZip(z => (z === g.zip ? '' : z))}>
                   <button type="button" onClick={() => setSelectedZip(g.zip === selectedZip ? '' : g.zip)}
                     className="w-full text-left px-4 py-2.5 bg-stone-50 border-y border-stone-200 hover:bg-stone-100 sticky top-0 z-[1]">
                     <div className="font-bold text-sm text-stone-900">{g.place || g.zip}</div>
                     <div className="text-[11px] text-stone-500">{g.zip} · {g.leads.length + g.more} customer{g.leads.length + g.more === 1 ? '' : 's'}</div>
                   </button>
                   {g.leads.map(l => (
-                    <div key={l.id} className="px-4 py-3 border-b border-stone-100">
+                    <div key={l.id} className={`px-4 py-3 border-b border-stone-100 transition-colors ${hoveredZip === g.zip ? 'bg-amber-50/60' : ''}`}>
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-[11px] font-bold uppercase tracking-wide" style={{ color: stepColor(l) }}>
