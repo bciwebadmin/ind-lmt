@@ -6452,10 +6452,11 @@ function CustomerMapView({ leads = [], zipGeo, config, isAdmin, hidden = false, 
         const L = mod.default || mod;
         LRef.current = L;
         const map = L.map(el.current, { scrollWheelZoom: true, zoomControl: true }).setView([39.77, -86.16], 8);
-        // CARTO "Voyager" — a clean, Google-like base map over OpenStreetMap data.
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-          maxZoom: 19, subdomains: 'abcd',
-          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+        // OpenStreetMap's standard tiles — free with attribution, no key. (CARTO's
+        // free basemaps now need an API key and showed "API KEY REQUIRED", Dec 17.)
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         }).addTo(map);
         layerRef.current = L.layerGroup().addTo(map);
         machineLayerRef.current = L.layerGroup();

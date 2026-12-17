@@ -428,8 +428,10 @@ stage · temperature in its colour, name, company, phone, email, place,
 rep, and **Open lead / Call / Directions** (Google Maps directions to
 company + place). Clicking a dot shows only that ZIP in the list
 ("Showing 46201 only · Show all"); clicking a ZIP header selects and pans.
-List shows 60 at a time ("Show more"). Base map: CARTO Voyager tiles over
-OpenStreetMap (attribution kept). Legend hidden on phones.
+List shows 60 at a time ("Show more"). Base map: OpenStreetMap standard
+tiles (`tile.openstreetmap.org`, attribution required). Not CARTO — its free
+basemaps now answer "API KEY REQUIRED" (seen in production, Dec 17). Legend
+hidden on phones.
 
 **Dashboards (Nov 2026).** The left menu shows one dashboard at a time —
 **Lead Management** (Follow Ups, Dashboard, the six lead tabs, Trade-Ins,
