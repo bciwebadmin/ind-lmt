@@ -1575,6 +1575,8 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
   check('sso: no tenant set = refuse everyone (a stranger\'s tenant could claim any email); empty domain list = any domain in the tenant',
     S.checkClaims(good, S.ssoSettings({ clientId: appId, allowedTenants: [] }), { now }).reason === 'not-configured'
     && S.checkClaims({ ...good, preferred_username: 'a@other.com' }, S.ssoSettings({ clientId: appId, allowedTenants: [tid] }), { now }).ok);
+  check('sso: the sign-in popup goes to the same tenant the server allows', readFileSync(join(root, 'src/lib/firestoreAuth.js'), 'utf8').includes(`MICROSOFT_TENANT = '${S.MICROSOFT_SSO.allowedTenants[0]}'`)
+    && /tenant: MICROSOFT_TENANT/.test(readFileSync(join(root, 'src/lib/firestoreAuth.js'), 'utf8')));
   check('sso: the real app and Berry tenant are built in', S.MICROSOFT_SSO.clientId === 'f8647277-2d96-448a-b536-896650fd00ac'
     && S.MICROSOFT_SSO.allowedTenants.join() === '61f4fbf7-ba22-4aaf-a623-4e57a6c4f0b3' && S.ssoSettings().clientId === S.MICROSOFT_SSO.clientId);
   const fn = readFileSync(join(root, 'functions/index.js'), 'utf8'), rules = readFileSync(join(root, 'firestore.rules'), 'utf8'), sr = readFileSync(join(root, 'functions/selfRepairRules.js'), 'utf8');

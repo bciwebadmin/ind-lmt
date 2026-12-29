@@ -283,11 +283,18 @@ const SSO_TEXT = {
   'no-account': 'There’s no LMT account for that email yet. Ask an admin to add you.',
   disabled: 'That account is turned off. Ask an admin.'
 };
-export function ssoMessage(reason) { return SSO_TEXT[reason] || 'Microsoft sign-in didn’t work. Try again, or use your email and password.'; }
+export function ssoMessage(reason, code = '') {
+  return SSO_TEXT[reason] || `Microsoft sign-in didn’t work${code ? ` (${code})` : ''}. Try again, or use your email and password.`;
+}
+// The company's Microsoft 365 tenant (copy of MICROSOFT_SSO.allowedTenants[0]
+// in functions/ssoRules.js — a test keeps them equal). The Azure app is
+// single-tenant, so Microsoft refuses the shared "common" sign-in page
+// (AADSTS50194); the popup has to go to this tenant's own page.
+export const MICROSOFT_TENANT = '61f4fbf7-ba22-4aaf-a623-4e57a6c4f0b3';
 
 export async function signInWithMicrosoft() {
   const provider = new OAuthProvider('microsoft.com');
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.setCustomParameters({ prompt: 'select_account', tenant: MICROSOFT_TENANT });
   provider.addScope('email');
   provider.addScope('profile');
   try {
@@ -313,15 +320,15 @@ export async function signInWithMicrosoft() {
         return { ok: false, error: ssoMessage(d.reason), unknown: d.reason === 'no-account' ? { email: d.email || '', name: d.name || '' } : null };
       } catch (err) {
         console.error('[sso] ssoSignIn failed:', err);
-        return { ok: false, error: (err && err.message && err.code !== 'functions/internal') ? err.message : ssoMessage('') };
+        return { ok: false, error: (err && err.message && err.code !== 'functions/internal') ? err.message : ssoMessage('', (err && err.code) || 'ssoSignIn') };
       }
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/user-cancelled') return { ok: false, cancelled: true };
     if (code === 'auth/popup-blocked') return { ok: false, error: 'Your browser blocked the Microsoft sign-in window. Allow pop-ups for this site and try again.' };
     if (code === 'auth/operation-not-allowed' || code === 'auth/invalid-credential' && /configuration/i.test(String(e.message))) return { ok: false, error: SSO_TEXT['not-configured'] };
     if (code === 'auth/unauthorized-domain') return { ok: false, error: 'This web address isn’t allowed to use Microsoft sign-in yet (Firebase → Authentication → Authorized domains).' };
-    console.error('[sso] Microsoft sign-in failed:', e);
-    return { ok: false, error: ssoMessage('') };
+    console.error('[sso] Microsoft sign-in failed:', code, e && e.message, e && e.customData);
+    return { ok: false, error: ssoMessage('', code || (e && e.message) || '') };
   }
 }
 
