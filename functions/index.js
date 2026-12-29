@@ -2780,8 +2780,8 @@ function buildRecordEmailHtml({ kind, spec, rec, lead, rep, leadUrl, summary }) 
    auth/account-exists-with-different-credential for anyone whose LMT account
    was made with email + password (everyone, at first). It sends us the
    Microsoft ID token from that error. We check it (signature against
-   Microsoft's keys, our app's client id, a company tenant / email domain from
-   Settings → Sign-in, issued in the last 10 minutes), find the LMT user with
+   Microsoft's keys, our app's client id and tenant — both in
+   ssoRules.MICROSOFT_SSO — issued in the last 10 minutes), find the LMT user with
    that email, and hand back a custom token for THAT uid — their existing
    account and profile. Unknown emails are refused (Erin: turn them away).
    Rules: functions/ssoRules.js. Needs the functions service account to be
@@ -2812,7 +2812,7 @@ exports.ssoSignIn = onCall(
       throw new HttpsError('unavailable', 'Microsoft sign-in is unavailable right now. Try again.');
     }
     if (!good) { console.warn('[sso] refused a token with a bad signature'); return { ok: false, reason: 'bad-token' }; }
-    const settings = ssoRules.ssoSettings(await getAppConfig());
+    const settings = ssoRules.ssoSettings();
     const check = ssoRules.checkClaims(decoded.payload, settings);
     if (!check.ok) {
       console.warn(`[sso] refused (${check.reason}) for ${ssoRules.tokenEmail(decoded.payload) || 'no email'}`);

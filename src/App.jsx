@@ -192,7 +192,6 @@ const SETTINGS_TABS = [
   ['notifications', 'Notifications'],
   ['routing',       'Lead Routing'],
   ['import',        'Import CSV'],
-  ['signin',        'Sign-in'],
   ['health',        'System Health']
 ];
 
@@ -3140,9 +3139,6 @@ export default function BobcatIndyCRM() {
                 )}
                 {settingsTab === 'import' && (
                   <ImportView config={configWithUsers} onImport={importLeads} leads={pipelineLeads}/>
-                )}
-                {settingsTab === 'signin' && (
-                  <div className="max-w-3xl"><SsoSettingsCard config={configWithUsers} users={users} onSave={saveConfig}/></div>
                 )}
                 {settingsTab === 'health' && (
                   <SystemHealthView config={configWithUsers} currentUserId={currentUser.id} showToast={showToast}
@@ -11369,61 +11365,6 @@ function EmailRecipientList({ recipients, onChange, lockLastRow, emptyHint }) {
         </div>
       )}
     </>
-  );
-}
-
-// Settings → Sign-in (Dec 28): what the ssoSignIn function checks a Microsoft
-// sign-in against. The Microsoft side itself (the Azure app, Firebase's
-// Microsoft provider) is set up once in SETUP.md §2b.
-function SsoSettingsCard({ config, users = [], onSave }) {
-  const cur = config.sso || {};
-  const join = (v) => (Array.isArray(v) ? v.join(', ') : String(v || ''));
-  const [f, setF] = useState({ clientId: cur.clientId || '', allowedDomains: join(cur.allowedDomains), allowedTenants: join(cur.allowedTenants) });
-  useEffect(() => { setF({ clientId: cur.clientId || '', allowedDomains: join(cur.allowedDomains), allowedTenants: join(cur.allowedTenants) }); }, [config.sso]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const split = (v) => String(v || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
-  const guidOk = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-  const bad = (f.clientId && !guidOk(f.clientId.trim())) || split(f.allowedTenants).some(x => !guidOk(x)) || split(f.allowedDomains).some(x => !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(x));
-  const dirty = f.clientId.trim() !== (cur.clientId || '') || split(f.allowedDomains).join() !== split(join(cur.allowedDomains)).join() || split(f.allowedTenants).join() !== split(join(cur.allowedTenants)).join();
-  const people = users.filter(u => !u.isSystem);
-  const viaMs = people.filter(u => u.lastSignInMethod === 'microsoft').length;
-  const domains = split(f.allowedDomains);
-  const outside = domains.length ? people.filter(u => u.email && !domains.includes(String(u.email).split('@')[1] || '')) : [];
-  const save = () => onSave({ sso: { clientId: f.clientId.trim(), allowedDomains: split(f.allowedDomains), allowedTenants: split(f.allowedTenants).map(x => x.toLowerCase()) } });
-  const input = 'mt-1 w-full px-3 py-2 border rounded-md text-sm font-mono';
-  return (
-    <div className="bg-white border border-stone-200 rounded-lg">
-      <div className="px-5 py-3 border-b border-stone-100">
-        <div className="text-sm font-semibold text-stone-900">Sign in with Microsoft</div>
-        <div className="text-xs text-stone-500 mt-0.5 leading-relaxed">
-          The main way into the LMT. Each person is matched to their existing account by email address, so their leads, role and access stay the same.
-          Someone with no LMT account is turned away. Email and password still works for everyone.
-        </div>
-      </div>
-      <div className="px-5 py-4 space-y-3">
-        <label className="block"><span className="text-xs font-semibold text-stone-600">Application (client) ID of the Azure app</span>
-          <input value={f.clientId} onChange={e => setF({ ...f, clientId: e.target.value })} placeholder="00000000-0000-0000-0000-000000000000"
-            className={`${input} ${f.clientId && !guidOk(f.clientId.trim()) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/>
-          <span className="text-[11px] text-stone-500">The same ID entered in Firebase → Authentication → Microsoft. Until it's set, Microsoft sign-in says it isn't set up.</span></label>
-        <label className="block"><span className="text-xs font-semibold text-stone-600">Company email domains allowed</span>
-          <input value={f.allowedDomains} onChange={e => setF({ ...f, allowedDomains: e.target.value })} placeholder="berrycompaniesinc.com, bobcatofindy.com"
-            className={`${input} ${split(f.allowedDomains).some(x => !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(x)) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/>
-          <span className="text-[11px] text-stone-500">Empty = any domain (the person still needs an LMT account with that email).</span></label>
-        <label className="block"><span className="text-xs font-semibold text-stone-600">Microsoft tenant IDs allowed (optional)</span>
-          <input value={f.allowedTenants} onChange={e => setF({ ...f, allowedTenants: e.target.value })} placeholder="Directory (tenant) ID of each company"
-            className={`${input} ${split(f.allowedTenants).some(x => !guidOk(x)) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/></label>
-        <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-          <div className="text-xs text-stone-600">{viaMs} of {people.length} people have signed in with Microsoft.</div>
-          <button onClick={save} disabled={!dirty || bad}
-            className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-semibold rounded-md">Save</button>
-        </div>
-        {outside.length > 0 && (
-          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-            {outside.length} account{outside.length === 1 ? ' has an email' : 's have emails'} outside these domains and will need to keep using email and password
-            (or have their email changed to their work address): {outside.slice(0, 8).map(u => u.email).join(', ')}{outside.length > 8 ? '…' : ''}
-          </div>
-        )}
-      </div>
-    </div>
   );
 }
 

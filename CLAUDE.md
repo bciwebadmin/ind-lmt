@@ -952,8 +952,8 @@ no LMT account are **turned away**; existing users are matched **by email**.
   (`OAuthProvider.credentialFromError`) and calls **`ssoSignIn`** (callable,
   us-south1, no sign-in needed, in PROBES). It verifies the token
   (`functions/ssoRules.js`: RS256 against Microsoft's keys, cached 6 h,
-  refetched once on a miss; `aud` = Settings → Sign-in client ID; issuer =
-  that tenant; issued ≤ 10 min ago; tenant / email domain allow-lists), then
+  refetched once on a miss; `aud` = the client ID; issuer = that tenant,
+  which must be in the allowed list; issued ≤ 10 min ago), then
   `getUserByEmail` → must have a users/{uid} profile → returns
   `createCustomToken(uid, { sso: 'microsoft' })`, and the browser signs in to
   that **same uid**. Accounts are never merged or recreated; this happens on
@@ -965,9 +965,16 @@ no LMT account are **turned away**; existing users are matched **by email**.
   `microsoft.com` session with no profile gets no lead access
   (`canUseLeads`), can't read users (except its own doc) or config
   (`isMember`). Old password accounts without a profile keep their access.
-- Settings → **Sign-in** (`SsoSettingsCard`, `config/app.sso`: clientId,
-  allowedDomains, allowedTenants): shows how many people have used Microsoft
-  and lists accounts whose email is outside the allowed domains.
+- **The IDs live in code** (Erin, Dec 29 — no Settings tab):
+  `MICROSOFT_SSO` in functions/ssoRules.js — Azure app (client) ID
+  `f8647277-2d96-448a-b536-896650fd00ac`, allowed tenant
+  `61f4fbf7-ba22-4aaf-a623-4e57a6c4f0b3` (Berry), domains empty (any domain
+  inside the tenant). **The tenant check is the security**: anyone can make
+  their own tenant and give an account any email, so an empty tenant list
+  refuses everyone (`not-configured`). Another company's Microsoft 365: add
+  its tenant ID there, have IT make the Azure app multi-tenant, deploy
+  functions. The client secret lives only in Firebase → Authentication →
+  Microsoft (ask IT for its expiry date).
 - After a Microsoft sign-in the forced password change
   (`mustChangePassword`) is skipped (`signInMethod`, from the ID token:
   claim `sso` or provider `microsoft.com`).

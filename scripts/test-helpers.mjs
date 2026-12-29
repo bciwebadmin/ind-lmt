@@ -1562,16 +1562,21 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
     && !S.verifySignature(S.decodeJwt(sign(good).replace(/\.[^.]+\./, `.${b64({ ...good, preferred_username: 'x@evil.com' })}.`)), jwks)
     && !S.verifySignature(S.decodeJwt(sign(good, 'k1', crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey)), jwks)
     && !S.verifySignature(S.decodeJwt(sign(good, 'k2')), jwks) && S.decodeJwt('not.a') === null);
-  const cfg = S.ssoSettings({ sso: { clientId: appId, allowedDomains: ['@bobcatofindy.com', 'BerryCompaniesInc.com'], allowedTenants: tid } });
+  const cfg = S.ssoSettings({ clientId: appId, allowedDomains: ['@bobcatofindy.com', 'BerryCompaniesInc.com'], allowedTenants: [tid] });
   const r = S.checkClaims(good, cfg, { now });
   check('sso: right app, tenant, domain, fresh → email matched case-insensitively', r.ok && r.email === 'derek@bobcatofindy.com' && r.name === 'Derek L', JSON.stringify(r));
   const why = (over, c = cfg) => S.checkClaims({ ...good, ...over }, c, { now }).reason;
   check('sso: refusals — not set up, other app, bad issuer, expired, replayed, no email, other tenant, other domain',
-    S.checkClaims(good, S.ssoSettings({}), { now }).reason === 'not-configured' && why({ aud: 'other' }) === 'wrong-app'
+    S.checkClaims(good, S.ssoSettings({}), { now }).reason === 'not-configured' && S.checkClaims(good, S.ssoSettings({ clientId: appId }), { now }).reason === 'not-configured'
+    && why({ aud: 'other' }) === 'wrong-app'
     && why({ iss: 'https://evil.example/v2.0' }) === 'wrong-issuer' && why({ exp: t - 120 }) === 'expired' && why({ iat: t - 3600 }) === 'stale'
     && why({ preferred_username: '', email: '' }) === 'no-email' && why({ tid: 'aaaaaaaa-2222-3333-4444-555555555555', iss: 'https://login.microsoftonline.com/aaaaaaaa-2222-3333-4444-555555555555/v2.0' }) === 'wrong-tenant'
     && why({ preferred_username: 'someone@gmail.com' }) === 'wrong-domain');
-  check('sso: empty domain / tenant lists allow any company', S.checkClaims({ ...good, preferred_username: 'a@other.com' }, S.ssoSettings({ sso: { clientId: appId } }), { now }).ok);
+  check('sso: no tenant set = refuse everyone (a stranger\'s tenant could claim any email); empty domain list = any domain in the tenant',
+    S.checkClaims(good, S.ssoSettings({ clientId: appId, allowedTenants: [] }), { now }).reason === 'not-configured'
+    && S.checkClaims({ ...good, preferred_username: 'a@other.com' }, S.ssoSettings({ clientId: appId, allowedTenants: [tid] }), { now }).ok);
+  check('sso: the real app and Berry tenant are built in', S.MICROSOFT_SSO.clientId === 'f8647277-2d96-448a-b536-896650fd00ac'
+    && S.MICROSOFT_SSO.allowedTenants.join() === '61f4fbf7-ba22-4aaf-a623-4e57a6c4f0b3' && S.ssoSettings().clientId === S.MICROSOFT_SSO.clientId);
   const fn = readFileSync(join(root, 'functions/index.js'), 'utf8'), rules = readFileSync(join(root, 'firestore.rules'), 'utf8'), sr = readFileSync(join(root, 'functions/selfRepairRules.js'), 'utf8');
   check('sso: ssoSignIn signs in the EXISTING account by email (custom token for that uid), unknown = no-account', /exports\.ssoSignIn = onCall\(/.test(fn)
     && /admin\.auth\(\)\.getUserByEmail\(check\.email\)/.test(fn) && /createCustomToken\(user\.uid, \{ sso: 'microsoft' \}\)/.test(fn) && /reason: 'no-account'/.test(fn) && /name: 'ssoSignIn', region: 'us-south1'/.test(sr));
@@ -1582,7 +1587,7 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
   check('sso client: account-exists → ssoSignIn → custom token; a brand-new Microsoft account is deleted', /auth\/account-exists-with-different-credential/.test(fa)
     && /httpsCallable\(fns, 'ssoSignIn'\)/.test(fa) && /signInWithCustomToken\(auth, d\.token\)/.test(fa) && /await res\.user\.delete\(\)/.test(fa));
   check('app: Microsoft is the main button, email + password the smaller option; no forced password change after SSO', /Sign in with Microsoft/.test(app)
-    && /Log in with email and password/.test(app) && /signInMethod !== 'microsoft'/.test(app) && /\['signin',\s*'Sign-in'\]/.test(app));
+    && /Log in with email and password/.test(app) && /signInMethod !== 'microsoft'/.test(app) && !/SsoSettingsCard/.test(app) && /ssoRules\.ssoSettings\(\)/.test(fn));
 }
 
 console.log('');

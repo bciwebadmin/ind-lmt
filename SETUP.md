@@ -85,13 +85,13 @@ leads). Someone with no LMT account is turned away. Do these once, in order:
    Without it, Microsoft sign-in says it "isn't finished being set up" and the
    function log names this step.
 4. **Deploy** rules and functions (`firebase deploy --only firestore:rules,functions`).
-5. **LMT → Settings → Sign-in:** paste the same client ID, the company email
-   domains (e.g. `berrycompaniesinc.com, bobcatofindy.com`) and, optionally,
-   the tenant IDs. Save. The card lists any account whose email is outside
-   those domains — those people keep using email + password (or change their
-   LMT email to their work address in Users).
+5. **The client ID and tenant ID are in the code** (`MICROSOFT_SSO` in
+   `functions/ssoRules.js`). If IT ever replaces the Azure app, or another
+   company's tenant should sign in, change them there and deploy the functions.
+   People whose LMT email isn't their work Microsoft email keep using email +
+   password (or change their LMT email in Users).
 6. Test with your own account: **Sign in with Microsoft** should land you in
-   your usual account. Settings → Sign-in counts who has signed in this way.
+   your usual account.
 
 ---
 

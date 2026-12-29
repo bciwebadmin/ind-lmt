@@ -38,15 +38,29 @@ function verifySignature(decoded, jwks) {
   }
 }
 
+// The Azure app and the Microsoft 365 tenant(s) allowed to sign in (Erin,
+// Dec 29: built into the code rather than kept in Settings). The client id is
+// public; the TENANT check is what stops a stranger's own Microsoft tenant
+// from minting a token with one of our people's email addresses in it, so an
+// empty tenant list refuses everything. Another company's Microsoft 365
+// (e.g. Bobcat of Indy, if it has its own): add its Directory (tenant) ID
+// here, have IT make the Azure app multi-tenant, and deploy the functions.
+const MICROSOFT_SSO = Object.freeze({
+  clientId: 'f8647277-2d96-448a-b536-896650fd00ac',
+  allowedTenants: ['61f4fbf7-ba22-4aaf-a623-4e57a6c4f0b3'],
+  // Empty = any email domain inside an allowed tenant.
+  allowedDomains: []
+});
+
 // "berrycompaniesinc.com, bobcatofindy.com\n" → ['berrycompaniesinc.com', 'bobcatofindy.com']
 function listOf(v) {
   if (Array.isArray(v)) v = v.join(',');
   return String(v || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
 }
 
-// The settings (config/app.sso, Settings → Sign-in), cleaned.
-function ssoSettings(config) {
-  const s = (config && config.sso) || {};
+// The settings, cleaned. Defaults to MICROSOFT_SSO above; tests pass their own.
+function ssoSettings(s = MICROSOFT_SSO) {
+  s = s || {};
   return {
     clientId: String(s.clientId || '').trim(),
     allowedDomains: listOf(s.allowedDomains),
@@ -69,7 +83,7 @@ function tokenEmail(payload) {
 function checkClaims(payload, settings, { now = Date.now(), maxAgeSec = 600 } = {}) {
   const p = payload || {};
   const s = settings || {};
-  if (!s.clientId) return { ok: false, reason: 'not-configured' };
+  if (!s.clientId || !(s.allowedTenants && s.allowedTenants.length)) return { ok: false, reason: 'not-configured' };
   const aud = Array.isArray(p.aud) ? p.aud : [p.aud];
   if (!aud.includes(s.clientId)) return { ok: false, reason: 'wrong-app' };
   const tid = String(p.tid || '').toLowerCase();
@@ -81,9 +95,9 @@ function checkClaims(payload, settings, { now = Date.now(), maxAgeSec = 600 } = 
   if (!Number.isFinite(Number(p.iat)) || Number(p.iat) < t - maxAgeSec) return { ok: false, reason: 'stale' };
   const email = tokenEmail(p);
   if (!email) return { ok: false, reason: 'no-email' };
-  if (s.allowedTenants && s.allowedTenants.length && !s.allowedTenants.includes(tid)) return { ok: false, reason: 'wrong-tenant' };
+  if (!s.allowedTenants.includes(tid)) return { ok: false, reason: 'wrong-tenant' };
   if (s.allowedDomains && s.allowedDomains.length && !s.allowedDomains.includes(email.split('@')[1])) return { ok: false, reason: 'wrong-domain' };
   return { ok: true, email, name: String(p.name || '').trim().slice(0, 120) };
 }
 
-module.exports = { decodeJwt, verifySignature, listOf, ssoSettings, tokenEmail, checkClaims };
+module.exports = { MICROSOFT_SSO, decodeJwt, verifySignature, listOf, ssoSettings, tokenEmail, checkClaims };
