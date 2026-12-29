@@ -1538,8 +1538,51 @@ check('menu: Dashboard section, Lead Management expands to the five tabs, Report
   check('map: machines — one per serial, newest case, real coordinates only', mp.length === 1 && mp[0].caseId === 'x2' && mp[0].customer === 'Cust');
   const fn = readFileSync(join(root, 'functions/index.js'), 'utf8'), rules = readFileSync(join(root, 'firestore.rules'), 'utf8'), sr = readFileSync(join(root, 'functions/selfRepairRules.js'), 'utf8');
   check('map: geocodeZips — us-south1 callable with the Maps key, in PROBES; zipGeo function-written', /exports\.geocodeZips = onCall\(\s*\{ secrets: \[GOOGLE_MAPS_KEY\], region: 'us-south1'/.test(fn)
-    && /name: 'geocodeZips', region: 'us-south1', kind: 'callable'/.test(sr) && /match \/zipGeo\/\{zip\} \{\s*allow read:  if isSignedIn\(\);\s*allow write: if false;/.test(rules));
+    && /name: 'geocodeZips', region: 'us-south1', kind: 'callable'/.test(sr) && /match \/zipGeo\/\{zip\} \{\s*allow read:  if isMember\(\);\s*allow write: if false;/.test(rules));
   check('app: Customer Map in the Lead Management menu', /\{ id: CUSTOMER_MAP_VIEW, label: 'Customer Map', icon: MapPin \}/.test(app) && /<CustomerMapView /.test(app) && /import\('leaflet'\)/.test(app));
+}
+
+/* ---------- Microsoft sign-in (Dec 28) ---------- */
+{
+  const crypto = await import('node:crypto');
+  const S = (await import('node:module')).createRequire(import.meta.url)('../functions/ssoRules.js');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' };
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const sign = (payload, kid = 'k1', key = privateKey) => {
+    const head = b64({ alg: 'RS256', kid, typ: 'JWT' }), body = b64(payload);
+    return `${head}.${body}.${crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), key).toString('base64url')}`;
+  };
+  const tid = '11111111-2222-3333-4444-555555555555', appId = '99999999-8888-7777-6666-555555555555';
+  const now = Date.UTC(2026, 11, 28, 15), t = Math.floor(now / 1000);
+  const good = { aud: appId, iss: `https://login.microsoftonline.com/${tid}/v2.0`, tid, iat: t - 30, exp: t + 3600, preferred_username: 'Derek@BobcatOfIndy.com', name: 'Derek L' };
+  const jwks = { keys: [jwk] };
+  const tok = S.decodeJwt(sign(good));
+  check('sso: a token signed by Microsoft\'s key verifies; a changed one or another key doesn\'t', S.verifySignature(tok, jwks)
+    && !S.verifySignature(S.decodeJwt(sign(good).replace(/\.[^.]+\./, `.${b64({ ...good, preferred_username: 'x@evil.com' })}.`)), jwks)
+    && !S.verifySignature(S.decodeJwt(sign(good, 'k1', crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey)), jwks)
+    && !S.verifySignature(S.decodeJwt(sign(good, 'k2')), jwks) && S.decodeJwt('not.a') === null);
+  const cfg = S.ssoSettings({ sso: { clientId: appId, allowedDomains: ['@bobcatofindy.com', 'BerryCompaniesInc.com'], allowedTenants: tid } });
+  const r = S.checkClaims(good, cfg, { now });
+  check('sso: right app, tenant, domain, fresh → email matched case-insensitively', r.ok && r.email === 'derek@bobcatofindy.com' && r.name === 'Derek L', JSON.stringify(r));
+  const why = (over, c = cfg) => S.checkClaims({ ...good, ...over }, c, { now }).reason;
+  check('sso: refusals — not set up, other app, bad issuer, expired, replayed, no email, other tenant, other domain',
+    S.checkClaims(good, S.ssoSettings({}), { now }).reason === 'not-configured' && why({ aud: 'other' }) === 'wrong-app'
+    && why({ iss: 'https://evil.example/v2.0' }) === 'wrong-issuer' && why({ exp: t - 120 }) === 'expired' && why({ iat: t - 3600 }) === 'stale'
+    && why({ preferred_username: '', email: '' }) === 'no-email' && why({ tid: 'aaaaaaaa-2222-3333-4444-555555555555', iss: 'https://login.microsoftonline.com/aaaaaaaa-2222-3333-4444-555555555555/v2.0' }) === 'wrong-tenant'
+    && why({ preferred_username: 'someone@gmail.com' }) === 'wrong-domain');
+  check('sso: empty domain / tenant lists allow any company', S.checkClaims({ ...good, preferred_username: 'a@other.com' }, S.ssoSettings({ sso: { clientId: appId } }), { now }).ok);
+  const fn = readFileSync(join(root, 'functions/index.js'), 'utf8'), rules = readFileSync(join(root, 'firestore.rules'), 'utf8'), sr = readFileSync(join(root, 'functions/selfRepairRules.js'), 'utf8');
+  check('sso: ssoSignIn signs in the EXISTING account by email (custom token for that uid), unknown = no-account', /exports\.ssoSignIn = onCall\(/.test(fn)
+    && /admin\.auth\(\)\.getUserByEmail\(check\.email\)/.test(fn) && /createCustomToken\(user\.uid, \{ sso: 'microsoft' \}\)/.test(fn) && /reason: 'no-account'/.test(fn) && /name: 'ssoSignIn', region: 'us-south1'/.test(sr));
+  check('rules: a Microsoft account with no profile gets nothing (no lead access, no users list, no config)', /\(!exists\(userPath\(\)\) && isPasswordLogin\(\)\)/.test(rules)
+    && /allow read:   if isSelf\(userId\) \|\| isMember\(\);/.test(rules) && /match \/config\/\{docId\} \{\s*allow read:  if isMember\(\);/.test(rules)
+    && /sign_in_provider == 'password'/.test(rules));
+  const fa = readFileSync(join(root, 'src/lib/firestoreAuth.js'), 'utf8');
+  check('sso client: account-exists → ssoSignIn → custom token; a brand-new Microsoft account is deleted', /auth\/account-exists-with-different-credential/.test(fa)
+    && /httpsCallable\(fns, 'ssoSignIn'\)/.test(fa) && /signInWithCustomToken\(auth, d\.token\)/.test(fa) && /await res\.user\.delete\(\)/.test(fa));
+  check('app: Microsoft is the main button, email + password the smaller option; no forced password change after SSO', /Sign in with Microsoft/.test(app)
+    && /Log in with email and password/.test(app) && /signInMethod !== 'microsoft'/.test(app) && /\['signin',\s*'Sign-in'\]/.test(app));
 }
 
 console.log('');

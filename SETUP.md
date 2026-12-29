@@ -50,6 +50,49 @@ In the `ind-lmt` project:
 4. **Project Settings → General** → confirm the web app config matches
    `src/firebase.js`. It's already filled in for `ind-lmt`.
 
+## 2b. Sign in with Microsoft (Dec 2026)
+
+Microsoft is the main way in; email + password stays as the smaller option.
+Everyone is matched to their **existing** account by email (same account, role,
+leads). Someone with no LMT account is turned away. Do these once, in order:
+
+1. **Azure (Entra admin center) → App registrations → New registration.**
+   - Name: `Bobcat of Indy LMT`.
+   - Supported account types: **Accounts in any organizational directory
+     (multitenant)** if people sign in from more than one company's Microsoft
+     365 (Berry *and* Bobcat of Indy); single tenant if only one.
+   - Redirect URI (Web): `https://ind-lmt.firebaseapp.com/__/auth/handler`
+   - After creating: note the **Application (client) ID** and each company's
+     **Directory (tenant) ID**. Certificates & secrets → **New client secret**
+     → copy its **Value** (not the ID).
+   - API permissions: Microsoft Graph `openid`, `email`, `profile`,
+     `User.Read` (delegated) → **Grant admin consent** for each tenant
+     (another company's admin approves it the first time someone signs in).
+2. **Firebase → Authentication → Sign-in method → Add new provider → Microsoft.**
+   Paste the client ID and secret value. Leave Email/Password on.
+   **Settings → User account linking** must stay on **"Link accounts that use
+   the same email"** (the default) — matching by email depends on it.
+   **Authorized domains:** add the custom domain if the LMT is served from one.
+3. **Let the functions sign people in.** The `ssoSignIn` function makes a
+   sign-in token, which needs this once (PowerShell):
+   ```powershell
+   $n = gcloud projects describe ind-lmt --format="value(projectNumber)"
+   gcloud iam service-accounts add-iam-policy-binding "$n-compute@developer.gserviceaccount.com" `
+     --member="serviceAccount:$n-compute@developer.gserviceaccount.com" `
+     --role="roles/iam.serviceAccountTokenCreator" --project=ind-lmt
+   gcloud services enable iamcredentials.googleapis.com --project=ind-lmt
+   ```
+   Without it, Microsoft sign-in says it "isn't finished being set up" and the
+   function log names this step.
+4. **Deploy** rules and functions (`firebase deploy --only firestore:rules,functions`).
+5. **LMT → Settings → Sign-in:** paste the same client ID, the company email
+   domains (e.g. `berrycompaniesinc.com, bobcatofindy.com`) and, optionally,
+   the tenant IDs. Save. The card lists any account whose email is outside
+   those domains — those people keep using email + password (or change their
+   LMT email to their work address in Users).
+6. Test with your own account: **Sign in with Microsoft** should land you in
+   your usual account. Settings → Sign-in counts who has signed in this way.
+
 ---
 
 ## 3. Set the function secrets

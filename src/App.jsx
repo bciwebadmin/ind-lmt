@@ -66,7 +66,7 @@ import { caseExportTable, caseExportSheets, exportFileName, REPORT_DATASETS, REP
 import { PAGE_SIZE_OPTIONS, DEFAULT_PAGE_SIZE, clampPageSize, pageCount, clampPage, pageOf, pageContaining } from './lib/paging';
 
 import {
-  signInWithCredentials, signOutCurrent, watchAuthState,
+  signInWithCredentials, signOutCurrent, watchAuthState, signInWithMicrosoft, sessionSignInMethod,
   sendResetEmail, createUserOnSecondaryApp, sendWelcomeEmailToUser,
   reassignUserLeadsViaFunction, restoreLoaLeadsForUserViaFunction,
   adminResetUserPasswordViaFunction, changeOwnPassword,
@@ -192,6 +192,7 @@ const SETTINGS_TABS = [
   ['notifications', 'Notifications'],
   ['routing',       'Lead Routing'],
   ['import',        'Import CSV'],
+  ['signin',        'Sign-in'],
   ['health',        'System Health']
 ];
 
@@ -1134,6 +1135,7 @@ export default function BobcatIndyCRM() {
   useEffect(() => {
     const unsubAuth = watchAuthState((firebaseUser) => {
       setCurrentUserId(firebaseUser?.uid || null);
+      sessionSignInMethod(firebaseUser).then(m => setSignInMethod(m));
       // Once auth state is determined, the UI can render (login screen or app)
       setLoaded(true);
     });
@@ -1266,7 +1268,10 @@ export default function BobcatIndyCRM() {
   // on (ChangePasswordScreen). Set locally once done, so a failed flag write
   // can't trap them on that screen.
   const [pwChangedLocally, setPwChangedLocally] = useState(false);
-  const mustChangePassword = !!currentUser?.mustChangePassword && !pwChangedLocally;
+  // How this session signed in. A Microsoft sign-in never asks for a new
+  // password — the password isn't what they used (Dec 28).
+  const [signInMethod, setSignInMethod] = useState('');
+  const mustChangePassword = !!currentUser?.mustChangePassword && !pwChangedLocally && signInMethod !== 'microsoft';
 
   // Module access (src/lib/access.js). Both are false until the user's profile
   // has loaded, so nothing subscribes before we know what they may read.
@@ -1679,6 +1684,12 @@ export default function BobcatIndyCRM() {
       }
       return { ok: false, error: 'Sign-in failed. Please try again.' };
     }
+  };
+
+  const signInMicrosoft = async () => {
+    const r = await signInWithMicrosoft();
+    if (r.ok) { try { localStorage.setItem('lmt.signInWith', 'microsoft'); } catch { /* storage blocked */ } }
+    return r;
   };
 
   const signOut = async () => {
@@ -2791,6 +2802,7 @@ export default function BobcatIndyCRM() {
         <FontStyles />
         <AuthScreen
           onSignIn={signIn}
+          onMicrosoft={signInMicrosoft}
           onRequestAccess={submitAccessRequest}
           onForgotPassword={requestPasswordReset}
         />
@@ -3129,6 +3141,9 @@ export default function BobcatIndyCRM() {
                 {settingsTab === 'import' && (
                   <ImportView config={configWithUsers} onImport={importLeads} leads={pipelineLeads}/>
                 )}
+                {settingsTab === 'signin' && (
+                  <div className="max-w-3xl"><SsoSettingsCard config={configWithUsers} users={users} onSave={saveConfig}/></div>
+                )}
                 {settingsTab === 'health' && (
                   <SystemHealthView config={configWithUsers} currentUserId={currentUser.id} showToast={showToast}
                     onOpenNotifications={() => setSettingsTab('notifications')}/>
@@ -3251,9 +3266,10 @@ function AuthShell({ children, subtitle }) {
   );
 }
 
-function AuthScreen({ onSignIn, onRequestAccess, onForgotPassword }) {
+function AuthScreen({ onSignIn, onMicrosoft, onRequestAccess, onForgotPassword }) {
   const [mode, setMode] = useState('signin'); // signin | request | requestSent | forgot | forgotSent
   const [forgotEmailDefault, setForgotEmailDefault] = useState('');
+  const [requestDefaults, setRequestDefaults] = useState(null);
 
   return (
     <AuthShell subtitle={
@@ -3265,11 +3281,12 @@ function AuthScreen({ onSignIn, onRequestAccess, onForgotPassword }) {
       {mode === 'signin' && (
         <SignInForm
           onSignIn={onSignIn}
-          onRequestAccess={() => setMode('request')}
+          onMicrosoft={onMicrosoft}
+          onRequestAccess={(prefill) => { setRequestDefaults(prefill || null); setMode('request'); }}
           onForgotPassword={(prefillEmail) => { setForgotEmailDefault(prefillEmail || ''); setMode('forgot'); }}
         />
       )}
-      {mode === 'request'     && <RequestAccessForm onSubmit={onRequestAccess} onCancel={() => setMode('signin')} onSent={() => setMode('requestSent')} />}
+      {mode === 'request'     && <RequestAccessForm initial={requestDefaults} onSubmit={onRequestAccess} onCancel={() => setMode('signin')} onSent={() => setMode('requestSent')} />}
       {mode === 'requestSent' && <RequestSentMessage onBack={() => setMode('signin')} />}
       {mode === 'forgot' && (
         <ForgotPasswordForm
@@ -3284,11 +3301,17 @@ function AuthScreen({ onSignIn, onRequestAccess, onForgotPassword }) {
   );
 }
 
-function SignInForm({ onSignIn, onRequestAccess, onForgotPassword }) {
+// Sign-in (Dec 28): Microsoft single sign-on is the main way in; email and
+// password stays as a smaller option underneath (opened by default for
+// someone whose last sign-in on this browser was email + password).
+function SignInForm({ onSignIn, onMicrosoft, onRequestAccess, onForgotPassword }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [msBusy, setMsBusy] = useState(false);
+  const [msErr, setMsErr] = useState(null);   // { error, unknown? }
+  const [showEmail, setShowEmail] = useState(() => { try { return localStorage.getItem('lmt.signInWith') === 'password'; } catch { return false; } });
 
   const submit = async () => {
     setErr('');
@@ -3297,39 +3320,78 @@ function SignInForm({ onSignIn, onRequestAccess, onForgotPassword }) {
     const res = await onSignIn({ email, password });
     setBusy(false);
     if (!res.ok) setErr(res.error);
+    else { try { localStorage.setItem('lmt.signInWith', 'password'); } catch { /* storage blocked */ } }
+  };
+  const microsoft = async () => {
+    setMsErr(null);
+    setMsBusy(true);
+    const res = await onMicrosoft();
+    setMsBusy(false);
+    if (!res.ok && !res.cancelled) setMsErr(res);
   };
 
   return (
-    <div className="space-y-3">
-      <AuthField label="Email">
-        <input type="email" value={email} onChange={e => setEmail(e.target.value)} autoFocus
-          className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500"/>
-      </AuthField>
-      <AuthField label="Password">
-        <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && submit()}
-          className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500"/>
-      </AuthField>
+    <div className="space-y-4">
+      <button type="button" onClick={microsoft} disabled={msBusy}
+        className="w-full py-3 bg-stone-900 hover:bg-stone-800 disabled:bg-stone-400 text-white text-sm font-semibold rounded-md flex items-center justify-center gap-2.5 transition-colors">
+        <Building2 size={16}/> {msBusy ? 'Signing in…' : 'Sign in with Microsoft'}
+      </button>
+      <div className="text-xs text-stone-500 text-center -mt-1">Use your work Microsoft account — the one you use for Outlook.</div>
 
-      <div className="flex justify-end -mt-1">
-        <button
-          type="button"
-          onClick={() => onForgotPassword(email)}
-          className="text-xs font-medium text-stone-500 hover:text-brand-600 transition-colors">
-          Forgot password?
-        </button>
-      </div>
-
-      {err && (
-        <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-md px-3 py-2 flex items-center gap-2">
-          <AlertCircle size={12}/> {err}
+      {msErr && (
+        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2 space-y-1">
+          <div className="flex items-start gap-2"><AlertCircle size={12} className="mt-0.5 shrink-0"/><span>{msErr.error}</span></div>
+          {msErr.unknown && (
+            <div className="pl-5">
+              {msErr.unknown.email && <>Signed in to Microsoft as <b>{msErr.unknown.email}</b>. </>}
+              <button type="button" onClick={() => onRequestAccess(msErr.unknown)} className="font-semibold text-brand-700 hover:underline">Request access</button>
+            </div>
+          )}
         </div>
       )}
 
-      <button onClick={submit} disabled={busy}
-        className="w-full mt-2 py-2.5 bg-brand-600 hover:bg-brand-700 disabled:bg-stone-300 text-white text-sm font-semibold rounded-md flex items-center justify-center gap-2 transition-colors">
-        <KeyRound size={15}/> Sign In
-      </button>
+      <div className="flex items-center gap-3 text-[11px] uppercase tracking-widest text-stone-400">
+        <span className="flex-1 h-px bg-stone-200"/>or<span className="flex-1 h-px bg-stone-200"/>
+      </div>
+
+      {!showEmail ? (
+        <button type="button" onClick={() => setShowEmail(true)}
+          className="w-full text-sm font-medium text-stone-600 hover:text-brand-700 transition-colors">
+          Log in with email and password
+        </button>
+      ) : (
+        <div className="space-y-3">
+          <AuthField label="Email">
+            <input type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="username"
+              className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500"/>
+          </AuthField>
+          <AuthField label="Password">
+            <input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password"
+              onKeyDown={e => e.key === 'Enter' && submit()}
+              className="w-full px-3 py-2 border border-stone-200 rounded-md text-sm focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500"/>
+          </AuthField>
+
+          <div className="flex justify-end -mt-1">
+            <button
+              type="button"
+              onClick={() => onForgotPassword(email)}
+              className="text-xs font-medium text-stone-500 hover:text-brand-600 transition-colors">
+              Forgot password?
+            </button>
+          </div>
+
+          {err && (
+            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-md px-3 py-2 flex items-center gap-2">
+              <AlertCircle size={12}/> {err}
+            </div>
+          )}
+
+          <button onClick={submit} disabled={busy}
+            className="w-full py-2 border border-stone-300 hover:bg-stone-50 disabled:opacity-50 text-stone-800 text-sm font-semibold rounded-md flex items-center justify-center gap-2 transition-colors">
+            <KeyRound size={14}/> {busy ? 'Signing in…' : 'Sign in'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -3402,8 +3464,8 @@ function ResetSentMessage({ onBack }) {
   );
 }
 
-function RequestAccessForm({ onSubmit, onCancel, onSent }) {
-  const [form, setForm] = useState({ name: '', email: '', reason: '' });
+function RequestAccessForm({ initial = null, onSubmit, onCancel, onSent }) {
+  const [form, setForm] = useState({ name: (initial && initial.name) || '', email: (initial && initial.email) || '', reason: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -11307,6 +11369,61 @@ function EmailRecipientList({ recipients, onChange, lockLastRow, emptyHint }) {
         </div>
       )}
     </>
+  );
+}
+
+// Settings → Sign-in (Dec 28): what the ssoSignIn function checks a Microsoft
+// sign-in against. The Microsoft side itself (the Azure app, Firebase's
+// Microsoft provider) is set up once in SETUP.md §2b.
+function SsoSettingsCard({ config, users = [], onSave }) {
+  const cur = config.sso || {};
+  const join = (v) => (Array.isArray(v) ? v.join(', ') : String(v || ''));
+  const [f, setF] = useState({ clientId: cur.clientId || '', allowedDomains: join(cur.allowedDomains), allowedTenants: join(cur.allowedTenants) });
+  useEffect(() => { setF({ clientId: cur.clientId || '', allowedDomains: join(cur.allowedDomains), allowedTenants: join(cur.allowedTenants) }); }, [config.sso]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const split = (v) => String(v || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+  const guidOk = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+  const bad = (f.clientId && !guidOk(f.clientId.trim())) || split(f.allowedTenants).some(x => !guidOk(x)) || split(f.allowedDomains).some(x => !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(x));
+  const dirty = f.clientId.trim() !== (cur.clientId || '') || split(f.allowedDomains).join() !== split(join(cur.allowedDomains)).join() || split(f.allowedTenants).join() !== split(join(cur.allowedTenants)).join();
+  const people = users.filter(u => !u.isSystem);
+  const viaMs = people.filter(u => u.lastSignInMethod === 'microsoft').length;
+  const domains = split(f.allowedDomains);
+  const outside = domains.length ? people.filter(u => u.email && !domains.includes(String(u.email).split('@')[1] || '')) : [];
+  const save = () => onSave({ sso: { clientId: f.clientId.trim(), allowedDomains: split(f.allowedDomains), allowedTenants: split(f.allowedTenants).map(x => x.toLowerCase()) } });
+  const input = 'mt-1 w-full px-3 py-2 border rounded-md text-sm font-mono';
+  return (
+    <div className="bg-white border border-stone-200 rounded-lg">
+      <div className="px-5 py-3 border-b border-stone-100">
+        <div className="text-sm font-semibold text-stone-900">Sign in with Microsoft</div>
+        <div className="text-xs text-stone-500 mt-0.5 leading-relaxed">
+          The main way into the LMT. Each person is matched to their existing account by email address, so their leads, role and access stay the same.
+          Someone with no LMT account is turned away. Email and password still works for everyone.
+        </div>
+      </div>
+      <div className="px-5 py-4 space-y-3">
+        <label className="block"><span className="text-xs font-semibold text-stone-600">Application (client) ID of the Azure app</span>
+          <input value={f.clientId} onChange={e => setF({ ...f, clientId: e.target.value })} placeholder="00000000-0000-0000-0000-000000000000"
+            className={`${input} ${f.clientId && !guidOk(f.clientId.trim()) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/>
+          <span className="text-[11px] text-stone-500">The same ID entered in Firebase → Authentication → Microsoft. Until it's set, Microsoft sign-in says it isn't set up.</span></label>
+        <label className="block"><span className="text-xs font-semibold text-stone-600">Company email domains allowed</span>
+          <input value={f.allowedDomains} onChange={e => setF({ ...f, allowedDomains: e.target.value })} placeholder="berrycompaniesinc.com, bobcatofindy.com"
+            className={`${input} ${split(f.allowedDomains).some(x => !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(x)) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/>
+          <span className="text-[11px] text-stone-500">Empty = any domain (the person still needs an LMT account with that email).</span></label>
+        <label className="block"><span className="text-xs font-semibold text-stone-600">Microsoft tenant IDs allowed (optional)</span>
+          <input value={f.allowedTenants} onChange={e => setF({ ...f, allowedTenants: e.target.value })} placeholder="Directory (tenant) ID of each company"
+            className={`${input} ${split(f.allowedTenants).some(x => !guidOk(x)) ? 'border-rose-300 bg-rose-50' : 'border-stone-200'}`}/></label>
+        <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
+          <div className="text-xs text-stone-600">{viaMs} of {people.length} people have signed in with Microsoft.</div>
+          <button onClick={save} disabled={!dirty || bad}
+            className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-semibold rounded-md">Save</button>
+        </div>
+        {outside.length > 0 && (
+          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+            {outside.length} account{outside.length === 1 ? ' has an email' : 's have emails'} outside these domains and will need to keep using email and password
+            (or have their email changed to their work address): {outside.slice(0, 8).map(u => u.email).join(', ')}{outside.length > 8 ? '…' : ''}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

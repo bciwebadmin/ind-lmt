@@ -936,6 +936,44 @@ Storage attachments are still readable by any signed-in user (Storage rules
 can't cheaply read Firestore) — paths aren't listed anywhere a telematics user
 can see, but it isn't enforced.
 
+## Single sign-on (Dec 2026)
+
+**Sign in with Microsoft** is the main button on the sign-in screen;
+"Log in with email and password" is the smaller option under it (opened by
+default when this browser's last sign-in used a password, `lmt.signInWith`).
+Setup: SETUP.md §2b. Decisions (Erin, Dec 28): Microsoft Entra; people with
+no LMT account are **turned away**; existing users are matched **by email**.
+
+- **Why a function is involved.** Every existing account is email/password.
+  With Firebase's default "one account per email", the first Microsoft
+  sign-in for a known email stops with
+  `auth/account-exists-with-different-credential`. `signInWithMicrosoft`
+  (src/lib/firestoreAuth.js) takes the Microsoft ID token from that error
+  (`OAuthProvider.credentialFromError`) and calls **`ssoSignIn`** (callable,
+  us-south1, no sign-in needed, in PROBES). It verifies the token
+  (`functions/ssoRules.js`: RS256 against Microsoft's keys, cached 6 h,
+  refetched once on a miss; `aud` = Settings → Sign-in client ID; issuer =
+  that tenant; issued ≤ 10 min ago; tenant / email domain allow-lists), then
+  `getUserByEmail` → must have a users/{uid} profile → returns
+  `createCustomToken(uid, { sso: 'microsoft' })`, and the browser signs in to
+  that **same uid**. Accounts are never merged or recreated; this happens on
+  every Microsoft sign-in (nothing is linked). Stamps `lastSignInMethod:
+  'microsoft'`, `lastSsoAt` on the profile.
+- **Strangers.** If the popup succeeds, Firebase just created a new account
+  for an unknown email: the browser deletes it at once and shows "no LMT
+  account" with a pre-filled **Request access**. Rules back this up: a
+  `microsoft.com` session with no profile gets no lead access
+  (`canUseLeads`), can't read users (except its own doc) or config
+  (`isMember`). Old password accounts without a profile keep their access.
+- Settings → **Sign-in** (`SsoSettingsCard`, `config/app.sso`: clientId,
+  allowedDomains, allowedTenants): shows how many people have used Microsoft
+  and lists accounts whose email is outside the allowed domains.
+- After a Microsoft sign-in the forced password change
+  (`mustChangePassword`) is skipped (`signInMethod`, from the ID token:
+  claim `sso` or provider `microsoft.com`).
+- `createCustomToken` needs the functions service account to have **Service
+  Account Token Creator** on itself (SETUP.md §2b step 3).
+
 ## Password resets (Nov 2026)
 
 Three ways, all through Resend from the LMT's own domain. Rules in

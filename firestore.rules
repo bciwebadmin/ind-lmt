@@ -29,9 +29,19 @@ service cloud.firestore {
     function userPath() {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
+    // Microsoft sign-in (Dec 28): a Microsoft account with no users/ doc is a
+    // stranger (the app deletes it at once and turns them away). Only an old
+    // email/password account may be profile-less, as before.
+    function isPasswordLogin() {
+      return request.auth.token.firebase.sign_in_provider == 'password';
+    }
+    // Signed in AND someone the LMT knows.
+    function isMember() {
+      return isSignedIn() && (exists(userPath()) || isPasswordLogin());
+    }
     function canUseLeads() {
       return isSignedIn()
-        && (!exists(userPath())
+        && ((!exists(userPath()) && isPasswordLogin())
             || userDoc().get('role', '') == 'admin'
             || userDoc().get('leadAccess', true) != false);
     }
@@ -65,7 +75,7 @@ service cloud.firestore {
     // `isSystem` (hiding from the delete and role flows). Whitelisting one field
     // keeps a future "edit my profile" possible without those side effects.
     match /users/{userId} {
-      allow read:   if isSignedIn();
+      allow read:   if isSelf(userId) || isMember();
       allow create: if isAdmin();
       // A user may rename themselves, and clear (never set) the
       // mustChangePassword flag an admin password reset puts on them.
@@ -185,7 +195,7 @@ service cloud.firestore {
     // zipGeo/{zip}: where a ZIP is on the map, written only by the geocodeZips
     // function. No customer data — just the ZIP's centre point.
     match /zipGeo/{zip} {
-      allow read:  if isSignedIn();
+      allow read:  if isMember();
       allow write: if false;
     }
 
@@ -195,7 +205,7 @@ service cloud.firestore {
     // it); writable only by admins. This is what stops a rep re-pointing lead
     // routing or the notification list at themselves.
     match /config/{docId} {
-      allow read:  if isSignedIn();
+      allow read:  if isMember();
       allow write: if isAdmin();
     }
 

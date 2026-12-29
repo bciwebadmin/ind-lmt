@@ -12,10 +12,14 @@ import {
   reauthenticateWithCredential,
   updatePassword,
   EmailAuthProvider,
+  OAuthProvider,
+  signInWithPopup,
+  signInWithCustomToken,
   getAuth
 } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { auth, app, fns } from '../firebase';
+import { auth, app, fns, db } from '../firebase';
 
 export function watchAuthState(callback) {
   // callback receives the Firebase user object (with .uid, .email) or null
@@ -254,4 +258,80 @@ export async function geocodeZipsViaFunction(zips) {
     console.warn('[customer-map] geocodeZips failed:', e && e.code ? e.code : e);
     return { ok: false, reason: 'error' };
   }
+}
+
+
+/* ---------- Microsoft sign-in (Dec 28) ----------
+   The main sign-in button. Everyone's existing account (email + password) is
+   kept: Firebase refuses the first Microsoft sign-in for an email it already
+   knows (account-exists-with-different-credential), so we pass the Microsoft
+   ID token from that refusal to the ssoSignIn function, which checks it and
+   signs the person in to their existing account by email. A Microsoft account
+   that Firebase just created (an email the LMT has never had) is deleted on
+   the spot — only people an admin added may sign in (Erin).
+   → { ok } | { ok: false, cancelled } | { ok: false, error, unknown?: { email, name } } */
+const SSO_TEXT = {
+  'not-configured': 'Microsoft sign-in isn’t set up yet. Sign in with your email and password.',
+  'wrong-app': 'That Microsoft sign-in wasn’t for this site. Try again.',
+  'wrong-issuer': 'That Microsoft sign-in couldn’t be checked. Try again.',
+  'bad-token': 'That Microsoft sign-in couldn’t be checked. Try again.',
+  expired: 'That Microsoft sign-in timed out. Try again.',
+  stale: 'That Microsoft sign-in timed out. Try again.',
+  'no-email': 'Your Microsoft account didn’t share an email address. Ask an admin.',
+  'wrong-tenant': 'That Microsoft account isn’t from one of our companies. Use your work account.',
+  'wrong-domain': 'That Microsoft account isn’t a company email. Use your work account.',
+  'no-account': 'There’s no LMT account for that email yet. Ask an admin to add you.',
+  disabled: 'That account is turned off. Ask an admin.'
+};
+export function ssoMessage(reason) { return SSO_TEXT[reason] || 'Microsoft sign-in didn’t work. Try again, or use your email and password.'; }
+
+export async function signInWithMicrosoft() {
+  const provider = new OAuthProvider('microsoft.com');
+  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.addScope('email');
+  provider.addScope('profile');
+  try {
+    const res = await signInWithPopup(auth, provider);
+    // Already linked to an LMT account, or brand new to Firebase?
+    let known = false;
+    try { known = (await getDoc(doc(db, 'users', res.user.uid))).exists(); } catch { known = false; }
+    if (known) return { ok: true };
+    const email = res.user.email || '';
+    const name = res.user.displayName || '';
+    try { await res.user.delete(); } catch { await fbSignOut(auth); }
+    return { ok: false, error: SSO_TEXT['no-account'], unknown: { email, name } };
+  } catch (e) {
+    const code = (e && e.code) || '';
+    if (code === 'auth/account-exists-with-different-credential') {
+      const cred = OAuthProvider.credentialFromError(e);
+      const idToken = cred && cred.idToken;
+      if (!idToken) return { ok: false, error: ssoMessage('bad-token') };
+      try {
+        const r = await httpsCallable(fns, 'ssoSignIn')({ idToken });
+        const d = (r && r.data) || {};
+        if (d.ok && d.token) { await signInWithCustomToken(auth, d.token); return { ok: true }; }
+        return { ok: false, error: ssoMessage(d.reason), unknown: d.reason === 'no-account' ? { email: d.email || '', name: d.name || '' } : null };
+      } catch (err) {
+        console.error('[sso] ssoSignIn failed:', err);
+        return { ok: false, error: (err && err.message && err.code !== 'functions/internal') ? err.message : ssoMessage('') };
+      }
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/user-cancelled') return { ok: false, cancelled: true };
+    if (code === 'auth/popup-blocked') return { ok: false, error: 'Your browser blocked the Microsoft sign-in window. Allow pop-ups for this site and try again.' };
+    if (code === 'auth/operation-not-allowed' || code === 'auth/invalid-credential' && /configuration/i.test(String(e.message))) return { ok: false, error: SSO_TEXT['not-configured'] };
+    if (code === 'auth/unauthorized-domain') return { ok: false, error: 'This web address isn’t allowed to use Microsoft sign-in yet (Firebase → Authentication → Authorized domains).' };
+    console.error('[sso] Microsoft sign-in failed:', e);
+    return { ok: false, error: ssoMessage('') };
+  }
+}
+
+// How the current session signed in: 'microsoft' (either path) or 'password'.
+export async function sessionSignInMethod(firebaseUser) {
+  if (!firebaseUser) return '';
+  try {
+    const r = await firebaseUser.getIdTokenResult();
+    if (r.claims && r.claims.sso === 'microsoft') return 'microsoft';
+    if (r.signInProvider === 'microsoft.com') return 'microsoft';
+    return r.signInProvider || '';
+  } catch { return ''; }
 }

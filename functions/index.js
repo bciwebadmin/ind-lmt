@@ -25,6 +25,7 @@ const telematics = require('./telematicsRules');
 const telematicsIntakeRules = require('./telematicsIntakeRules');
 const telematicsWip = require('./telematicsWipRules');
 const passwordRules = require('./passwordRules');
+const ssoRules = require('./ssoRules');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -2773,6 +2774,72 @@ function buildRecordEmailHtml({ kind, spec, rec, lead, rep, leadUrl, summary }) 
 </body>
 </html>`;
 }
+
+/* ===================== MICROSOFT SIGN-IN (Dec 28) =====================
+   The browser's "Sign in with Microsoft" stops with
+   auth/account-exists-with-different-credential for anyone whose LMT account
+   was made with email + password (everyone, at first). It sends us the
+   Microsoft ID token from that error. We check it (signature against
+   Microsoft's keys, our app's client id, a company tenant / email domain from
+   Settings → Sign-in, issued in the last 10 minutes), find the LMT user with
+   that email, and hand back a custom token for THAT uid — their existing
+   account and profile. Unknown emails are refused (Erin: turn them away).
+   Rules: functions/ssoRules.js. Needs the functions service account to be
+   allowed to sign tokens (SETUP.md §2b). */
+let msKeysCache = { at: 0, jwks: null };
+async function microsoftKeys(force = false) {
+  if (!force && msKeysCache.jwks && Date.now() - msKeysCache.at < 6 * 3600e3) return msKeysCache.jwks;
+  const r = await fetch('https://login.microsoftonline.com/common/discovery/v2.0/keys');
+  if (!r.ok) throw new Error(`keys ${r.status}`);
+  msKeysCache = { at: Date.now(), jwks: await r.json() };
+  return msKeysCache.jwks;
+}
+
+exports.ssoSignIn = onCall(
+  { region: 'us-south1' },
+  async (request) => {
+    const idToken = String((request.data && request.data.idToken) || '');
+    if (!idToken || idToken.length > 12000) return { ok: false, reason: 'bad-token' };
+    const decoded = ssoRules.decodeJwt(idToken);
+    if (!decoded) return { ok: false, reason: 'bad-token' };
+    let good = false;
+    try {
+      good = ssoRules.verifySignature(decoded, await microsoftKeys());
+      // Microsoft rotates keys; one fresh fetch before giving up.
+      if (!good) good = ssoRules.verifySignature(decoded, await microsoftKeys(true));
+    } catch (err) {
+      console.error('[sso] could not load Microsoft keys:', err && err.message ? err.message : err);
+      throw new HttpsError('unavailable', 'Microsoft sign-in is unavailable right now. Try again.');
+    }
+    if (!good) { console.warn('[sso] refused a token with a bad signature'); return { ok: false, reason: 'bad-token' }; }
+    const settings = ssoRules.ssoSettings(await getAppConfig());
+    const check = ssoRules.checkClaims(decoded.payload, settings);
+    if (!check.ok) {
+      console.warn(`[sso] refused (${check.reason}) for ${ssoRules.tokenEmail(decoded.payload) || 'no email'}`);
+      return { ok: false, reason: check.reason };
+    }
+    let user;
+    try { user = await admin.auth().getUserByEmail(check.email); }
+    catch (err) {
+      if (err && err.code === 'auth/user-not-found') return { ok: false, reason: 'no-account', email: check.email, name: check.name };
+      throw err;
+    }
+    const profile = await db.collection('users').doc(user.uid).get();
+    if (!profile.exists || profile.data().isSystem) return { ok: false, reason: 'no-account', email: check.email, name: check.name };
+    if (user.disabled) return { ok: false, reason: 'disabled' };
+    let token;
+    try {
+      token = await admin.auth().createCustomToken(user.uid, { sso: 'microsoft' });
+    } catch (err) {
+      // Almost always: the service account can't sign tokens (SETUP.md §2b).
+      console.error('[sso] could not create a sign-in token — grant "Service Account Token Creator" (SETUP.md §2b):', err && err.message ? err.message : err);
+      throw new HttpsError('failed-precondition', 'Microsoft sign-in isn’t finished being set up. Sign in with your email and password for now.');
+    }
+    try { await profile.ref.update({ lastSignInMethod: 'microsoft', lastSsoAt: new Date().toISOString() }); } catch { /* best effort */ }
+    console.log(`[sso] ${check.email} signed in with Microsoft`);
+    return { ok: true, token };
+  }
+);
 
 /* ===================== CUSTOMER MAP: ZIP → MAP POINT (Dec 17) =====================
    Leads carry a ZIP, not a street address. The Customer Map asks for the ZIPs
